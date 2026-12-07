@@ -138,6 +138,13 @@
   pointer-events: none;
 }
 
+/* 折叠分组头与缩进子项（与导出页/聊天页保持一致） */
+.e-sess.e-grp { background: var(--card-alt); cursor: pointer; }
+.e-sess.e-grp:hover { background: var(--card-alt); }
+.e-sess.e-grp .name::before { content: '▸ '; color: var(--muted); }
+.e-sess.e-grp.open .name::before { content: '▾ '; }
+.e-sess.e-sub { padding-left: 30px; background: color-mix(in srgb, var(--card-alt) 42%, var(--card)); }
+
 .b-pw { width: 100%; box-sizing: border-box; }
 
 .b-ok { color: var(--accent-fg); font-weight: 700; margin: 10px 0 4px; }

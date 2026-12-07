@@ -2,10 +2,19 @@
   <aside class="c-list">
     <div class="c-top">
       <div class="c-toolbar">
-        <input id="c-search" placeholder="搜索会话…（支持正则）" aria-label="搜索会话">
-        <button id="c-refresh" title="增量同步（将同步全部账号）" aria-label="增量同步（将同步全部账号）">
+        <input id="c-search" placeholder="搜索会话…" title="搜索会话（支持正则）" aria-label="搜索会话">
+        <button id="c-live-toggle" class="c-live-pill on" type="button" title="实时同步已开启：微信新消息将在 2～4 秒内自动出现（点击可暂停）" aria-label="切换实时自动同步" aria-pressed="true">
+          <span class="live-dot" aria-hidden="true"></span>
+          <span class="live-txt">实时</span>
+        </button>
+        <button id="c-refresh" title="手动全量增量同步" aria-label="手动增量同步">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a9 9 0 1 1-2.6-6.4"/><path d="M21 3v6h-6"/></svg>
         </button>
+      </div>
+      <div class="c-quick-tools">
+        <button id="c-global-search-btn" class="c-qt-btn" type="button" title="跨会话搜索全库聊天记录 (⌘⇧F)">🔍 全库搜消息</button>
+        <button id="c-revoke-btn" class="c-qt-btn" type="button" title="查看本地实时留痕的撤回原消息">↩️ 防撤回</button>
+        <button id="c-contact-log-btn" class="c-qt-btn" type="button" title="查看新增好友、备注变更与群聊变动">📋 变动</button>
       </div>
     </div>
     <div id="c-sessions"></div>
@@ -23,6 +32,9 @@
         <button id="c-copy-selected" class="c-action hidden">复制所选</button>
         <button id="c-cancel-select" class="c-action hidden">取消</button>
         <button id="c-stats" class="c-action" disabled>统计</button>
+        <button id="c-members" class="c-action hidden" disabled title="查看群成员名单并导出表格">成员</button>
+        <button id="c-media-wall" class="c-action" disabled title="查看本会话全部图片与视频">媒体</button>
+        <button id="c-ai" class="c-action" disabled title="使用 AI 分析与 TA 的聊天或建立人物档案">✦ AI 分析</button>
         <button id="c-export" class="c-action c-action-primary" disabled>导出</button>
       </div>
     </div>
@@ -30,6 +42,9 @@
     <div class="c-filter" id="c-filter">
       <div class="c-filter-row">
         <input id="c-msg-q" placeholder="搜索聊天记录…" aria-label="搜索聊天记录">
+        <select id="c-sender-select" class="c-sender-select hidden" aria-label="按群发言人筛选" title="按群成员筛选发言">
+          <option value="">发言人：全部</option>
+        </select>
         <button id="c-msg-search" class="c-action" type="button">搜索</button>
         <button id="c-filter-exit" class="c-action hidden" type="button">退出筛选</button>
       </div>
@@ -51,6 +66,7 @@
       <div id="c-msgs">
         <div class="c-tip">选择一个会话查看聊天记录</div>
       </div>
+      <button id="c-new-badge" class="c-new-badge hidden" type="button" aria-label="查看新消息">↓ 有新消息</button>
       <aside class="c-timeline" id="c-timeline">
         <button class="tl-trigger" id="c-timeline-trigger" type="button" title="按时间跳转" aria-label="打开时间轴">时间</button>
         <div class="tl-panel">
@@ -71,5 +87,109 @@
       <button id="c-stats-close" class="c-icon-btn" aria-label="关闭">×</button>
     </div>
     <div id="c-stats-body" class="c-stats-body"></div>
+  </div>
+</div>
+
+<!-- 全库跨会话全文搜索弹窗 -->
+<div class="c-modal hidden" id="c-gsearch-modal" role="dialog" aria-modal="true" aria-labelledby="c-gsearch-title">
+  <div class="c-modal-card c-modal-wide">
+    <div class="c-modal-head">
+      <b id="c-gsearch-title">🔍 全库跨会话搜索</b>
+      <button id="c-gsearch-close" class="c-icon-btn" aria-label="关闭">×</button>
+    </div>
+    <div class="c-gsearch-body">
+      <div class="c-gsearch-bar">
+        <input id="c-gsearch-q" placeholder="输入关键词搜索所有好友与群聊（含已转写语音）…" aria-label="全库搜索关键词">
+        <select id="c-gsearch-kind" class="c-sender-select" aria-label="消息类型">
+          <option value="">全部类型</option>
+          <option value="text">文本</option>
+          <option value="link">链接/文件</option>
+          <option value="voice">语音(已转写)</option>
+          <option value="record">聊天记录</option>
+        </select>
+        <label class="c-gsearch-opt"><input type="checkbox" id="c-gsearch-off"> 含公众号</label>
+        <button id="c-gsearch-go" class="c-action c-action-primary" type="button">搜索</button>
+      </div>
+      <div id="c-gsearch-chips" class="c-gsearch-chips hidden"></div>
+      <div id="c-gsearch-meta" class="c-gsearch-meta"></div>
+      <div id="c-gsearch-list" class="c-gsearch-list">
+        <div class="c-empty">输入关键词即可在全库所有聊天中秒查，点击结果直接跳转原文</div>
+      </div>
+    </div>
+  </div>
+</div>
+
+<!-- 群成员名单与导出弹窗 -->
+<div class="c-modal hidden" id="c-members-modal" role="dialog" aria-modal="true" aria-labelledby="c-members-title">
+  <div class="c-modal-card c-modal-wide">
+    <div class="c-modal-head">
+      <b id="c-members-title">群成员名单</b>
+      <div class="c-members-ops">
+        <button id="c-members-exp-xlsx" class="c-action" type="button">导出 Excel</button>
+        <button id="c-members-exp-csv" class="c-action" type="button">CSV</button>
+        <button id="c-members-exp-json" class="c-action" type="button">JSON</button>
+        <button id="c-members-close" class="c-icon-btn" aria-label="关闭">×</button>
+      </div>
+    </div>
+    <div class="c-gsearch-body">
+      <div class="c-gsearch-bar">
+        <input id="c-members-q" placeholder="搜索群昵称、备注、微信昵称或微信号…" aria-label="搜索群成员">
+        <span id="c-members-count" class="c-gsearch-meta"></span>
+      </div>
+      <div id="c-members-list" class="c-members-list"></div>
+    </div>
+  </div>
+</div>
+
+<!-- 防撤回记录 & 联系人变动共用弹窗 -->
+<div class="c-modal hidden" id="c-tool-modal" role="dialog" aria-modal="true" aria-labelledby="c-tool-title">
+  <div class="c-modal-card c-modal-wide">
+    <div class="c-modal-head">
+      <b id="c-tool-title">记录详情</b>
+      <div class="c-members-ops">
+        <button id="c-tool-refresh" class="c-action" type="button">刷新</button>
+        <button id="c-tool-close" class="c-icon-btn" aria-label="关闭">×</button>
+      </div>
+    </div>
+    <div id="c-tool-body" class="c-gsearch-body"></div>
+  </div>
+</div>
+
+<!-- 页内沉浸式媒体灯箱（图片缩放旋转翻页 + 视频倍速 + 实况照片 + 会话媒体墙） -->
+<div class="c-lb hidden" id="c-lb" role="dialog" aria-modal="true" aria-label="媒体预览">
+  <div class="c-lb-top">
+    <div class="c-lb-meta">
+      <b id="c-lb-title">媒体预览</b>
+      <span id="c-lb-sub"></span>
+    </div>
+    <div class="c-lb-top-ops">
+      <button id="c-lb-grid-btn" class="c-lb-btn" type="button" title="查看本会话全部图片和视频">⊞ 全部媒体</button>
+      <button id="c-lb-close" class="c-lb-btn" type="button" title="关闭 (Esc)" aria-label="关闭">✕</button>
+    </div>
+  </div>
+  <div class="c-lb-stage" id="c-lb-stage">
+    <button id="c-lb-prev" class="c-lb-nav prev" type="button" title="上一张 (←)" aria-label="上一张">‹</button>
+    <div class="c-lb-viewport" id="c-lb-viewport"></div>
+    <button id="c-lb-next" class="c-lb-nav next" type="button" title="下一张 (→)" aria-label="下一张">›</button>
+    <div class="c-lb-grid-wrap hidden" id="c-lb-grid-wrap">
+      <div class="c-lb-grid" id="c-lb-grid"></div>
+    </div>
+  </div>
+  <div class="c-lb-bar" id="c-lb-bar">
+    <button id="c-lb-zout" class="c-lb-btn" type="button" title="缩小">−</button>
+    <span id="c-lb-zoom-txt" class="c-lb-zoom">100%</span>
+    <button id="c-lb-zin" class="c-lb-btn" type="button" title="放大">+</button>
+    <button id="c-lb-reset" class="c-lb-btn" type="button" title="恢复原始大小">1:1</button>
+    <button id="c-lb-rot" class="c-lb-btn" type="button" title="顺时针旋转 90°">↻ 旋转</button>
+    <button id="c-lb-live" class="c-lb-btn hidden" type="button" title="播放/暂停实况照片 (空格)">◉ 实况</button>
+    <button id="c-lb-mute" class="c-lb-btn hidden" type="button" title="实况声音开关">🔇 静音</button>
+    <select id="c-lb-speed" class="c-lb-speed hidden" title="视频播放倍速" aria-label="播放倍速">
+      <option value="0.75">0.75x</option>
+      <option value="1" selected>1.0x</option>
+      <option value="1.25">1.25x</option>
+      <option value="1.5">1.5x</option>
+      <option value="2">2.0x</option>
+    </select>
+    <a id="c-lb-save" class="c-lb-btn" download href="#" title="保存原件">⬇ 保存</a>
   </div>
 </div>

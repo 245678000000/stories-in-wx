@@ -17,6 +17,7 @@ import traceback
 
 from flask import Blueprint, jsonify, request
 
+from siwx import annual as _annual
 from siwx import logger as log
 from siwx import stats as _stats
 
@@ -113,6 +114,12 @@ def refresh():
     account = data.get("account") or ""
     try:
         _stats.clear_cache(account or None)
+        _annual.clear_sns_cache(account or None)
+        try:
+            from siwx import annual_wrapped
+            annual_wrapped.clear_wrapped_cache(account or None)
+        except Exception:
+            pass
         if not account:
             return jsonify({"ok": True, "cleared": "all"})
         raw = _stats.compute_stats(account, force=True, log=_stats_log())
@@ -122,5 +129,47 @@ def refresh():
     except Exception as e:
         # 500 兜底绕过了全局 errorhandler —— traceback 必须在这里补记
         log.error("stats", f"[refresh] account={account} 重算失败: "
+                           f"{type(e).__name__}: {e}\n{traceback.format_exc(limit=3)}")
+        return jsonify({"error": f"{type(e).__name__}: {e}"}), 500
+
+
+@bp.get("/annual/years")
+def annual_years():
+    """列出该账号所有有聊天或朋友圈数据的年份（降序）。"""
+    account = request.args.get("account", "")
+    if not account:
+        return jsonify({"error": "缺少 account 参数"}), 400
+    force = request.args.get("refresh") == "1"
+    try:
+        return jsonify(_annual.list_years(account, force=force, log_fn=_stats_log()))
+    except FileNotFoundError as e:
+        return jsonify({"error": str(e)}), 404
+    except Exception as e:
+        log.error("stats", f"[annual/years] account={account} 失败: "
+                           f"{type(e).__name__}: {e}\n{traceback.format_exc(limit=3)}")
+        return jsonify({"error": f"{type(e).__name__}: {e}"}), 500
+
+
+@bp.get("/annual")
+def annual_report():
+    """获取指定年份的完整年度报告（聊天 + 朋友圈）。"""
+    account = request.args.get("account", "")
+    if not account:
+        return jsonify({"error": "缺少 account 参数"}), 400
+    year_raw = (request.args.get("year") or "").strip()
+    force = request.args.get("refresh") == "1"
+    try:
+        if year_raw.isdigit():
+            year = int(year_raw)
+        else:
+            ys = _annual.list_years(account, force=force, log_fn=_stats_log())
+            year = ys["default_year"]
+        if not (2011 <= year <= 2099):
+            return jsonify({"error": "year 参数超出合理范围"}), 400
+        return jsonify(_annual.build_annual_report(account, year, force=force, log_fn=_stats_log()))
+    except FileNotFoundError as e:
+        return jsonify({"error": str(e)}), 404
+    except Exception as e:
+        log.error("stats", f"[annual] account={account} year={year_raw} 失败: "
                            f"{type(e).__name__}: {e}\n{traceback.format_exc(limit=3)}")
         return jsonify({"error": f"{type(e).__name__}: {e}"}), 500

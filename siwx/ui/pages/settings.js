@@ -399,6 +399,87 @@ function bindDsManual() {
   el('s-ds-manual-toggle').addEventListener('click', () => {
     el('s-ds-manual-box').classList.toggle('hidden');
   });
+  el('s-ds-key-toggle')?.addEventListener('click', () => {
+    const box = el('s-ds-key-box');
+    box.classList.toggle('hidden');
+    if (!box.classList.contains('hidden')) el('s-ds-key-input')?.focus();
+  });
+  async function submitSettingsKey(andDecrypt) {
+    const input = el('s-ds-key-input'), msg = el('s-ds-key-msg');
+    const btnSave = el('s-ds-key-save'), btnDec = el('s-ds-key-save-dec');
+    const keyText = (input.value || '').trim();
+    if (!keyText) {
+      msg.textContent = '请先粘贴密钥内容';
+      msg.className = 'g-manual-msg err';
+      return;
+    }
+    btnSave.disabled = true;
+    btnDec.disabled = true;
+    msg.textContent = '正在校验密钥并派生各数据库密钥（约 1～3 秒）…';
+    msg.className = 'g-manual-msg';
+    try {
+      const r = await fetch('/api/keys/import', {
+        method: 'POST', headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ key_text: keyText }),
+      });
+      const d = await r.json();
+      if (!msg.isConnected) return;
+      if (d.ok) {
+        msg.textContent = d.message || `验证通过：${d.verified}/${d.total_salts}`;
+        msg.className = 'g-manual-msg ok';
+        input.value = '';
+        toast(d.message || '密钥已保存');
+        loadOverview();
+        loadDatasources();
+        if (andDecrypt && !dsRunning) {
+          dsRunning = true;
+          const runBox = el('s-ds-run'), logBox = el('s-ds-log'), resBox = el('s-ds-result'), bar = el('s-ds-bar');
+          runBox.hidden = false;
+          logBox.innerHTML = '';
+          resBox.innerHTML = '';
+          bar.style.width = '100%';
+          try {
+            await new Promise(resolve => {
+              dsStop = startJob({ mode: 'decrypt' },
+                logs => { if (el('s-ds-log')) renderLog(logBox, logs); },
+                job => {
+                  if (job.error) {
+                    resBox.innerHTML = `<span class="badge badge-none">解密失败：${esc(job.error)}</span>`;
+                    toast('解密失败：' + job.error, true);
+                  } else {
+                    const accs = (job.report && job.report.accounts) || [];
+                    const totalOk = accs.reduce((s, a) => s + (a.decrypt?.ok || 0), 0);
+                    resBox.innerHTML = `<span class="badge badge-full">解密完成：${totalOk} 个数据库</span>`;
+                    toast('解密完成');
+                  }
+                  resolve();
+                });
+            });
+          } finally {
+            dsRunning = false;
+            dsStop = null;
+            bar.style.width = '0';
+            runBox.hidden = true;
+            loadOverview();
+            loadDatasources();
+          }
+        }
+      } else {
+        msg.textContent = d.error || '密钥校验未通过';
+        msg.className = 'g-manual-msg err';
+      }
+    } catch (e) {
+      if (msg.isConnected) {
+        msg.textContent = `导入失败：${e.message}`;
+        msg.className = 'g-manual-msg err';
+      }
+    } finally {
+      if (btnSave?.isConnected) btnSave.disabled = false;
+      if (btnDec?.isConnected) btnDec.disabled = false;
+    }
+  }
+  el('s-ds-key-save')?.addEventListener('click', () => submitSettingsKey(false));
+  el('s-ds-key-save-dec')?.addEventListener('click', () => submitSettingsKey(true));
   el('s-ds-refresh').addEventListener('click', loadDatasources);
   el('s-ds-manual-add').addEventListener('click', async () => {
     const input = el('s-ds-manual-path'), msg = el('s-ds-manual-msg'), add = el('s-ds-manual-add');

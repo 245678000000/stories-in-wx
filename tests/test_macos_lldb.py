@@ -252,8 +252,8 @@ def _restore_lldb():
 
 
 def _run_script(pid=12345):
-    """编译并执行渲染出的脚本，返回 stdout。"""
-    src = _build_lldb_script(pid)
+    """编译并执行渲染出的脚本，返回 stdout（单测中将 150s 等待窗口缩为 0.05s 避免空转）。"""
+    src = _build_lldb_script(pid).replace("deadline = time.time() + 150", "deadline = time.time() + 0.05")
     compile(src, "<macos_lldb_script>", "exec")
     out = io.StringIO()
     with redirect_stdout(out):

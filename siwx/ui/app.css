@@ -162,8 +162,20 @@ a:hover { color: var(--accent-fg); }
   width: 232px; flex: none; display: flex; flex-direction: column;
   background: var(--card); border-right: 1px solid var(--line);
   padding: 16px 14px; position: sticky; top: 0; height: 100vh;
+  transition: width .2s cubic-bezier(.22, 1, .36, 1), padding .2s cubic-bezier(.22, 1, .36, 1);
+  z-index: 20;
 }
-.brand { display: flex; align-items: center; gap: 7px; padding: 2px 8px 14px; }
+.brand { display: flex; align-items: center; gap: 7px; padding: 2px 4px 14px 8px; }
+.brand-text { display: inline-flex; align-items: center; gap: 2px; min-width: 0; overflow: hidden; white-space: nowrap; }
+.side-toggle {
+  margin-left: auto; flex: none;
+  width: 28px; height: 28px; border-radius: 7px; border: 0;
+  background: transparent; color: var(--faint); cursor: pointer;
+  display: inline-flex; align-items: center; justify-content: center;
+  transition: background .12s ease, color .12s ease;
+}
+.side-toggle svg { width: 16px; height: 16px; display: block; }
+.side-toggle:hover { background: var(--card-alt); color: var(--text); }
 .logo {
   width: 26px; height: 26px; border-radius: 8px; flex: none;
   background: var(--accent); color: #fff; font-size: 13px; font-weight: 700;
@@ -258,6 +270,79 @@ a:hover { color: var(--accent-fg); }
 }
 .mini-btn:hover { background: var(--card-alt); color: var(--text); }
 .view { flex: 1; padding: 28px; min-width: 0; max-width: 1480px; margin: 0 auto; width: 100%; }
+
+/* ── 主侧边栏收起态（迷你图标栏，兼顾大视野与一键切页）── */
+@media (min-width: 901px) {
+  html.side-collapsed .side {
+    width: 68px;
+    padding: 16px 10px;
+    align-items: center;
+  }
+  html.mac-app.side-collapsed .side {
+    padding-top: 44px;
+  }
+  html.side-collapsed .brand {
+    flex-direction: column;
+    align-items: center;
+    gap: 8px;
+    padding: 0 0 12px;
+    width: 100%;
+  }
+  html.side-collapsed .brand-text { display: none; }
+  html.side-collapsed .side-toggle { margin-left: 0; }
+  html.side-collapsed .acc-card {
+    padding: 4px;
+    border-radius: 50%;
+    border-color: transparent;
+    background: transparent;
+    justify-content: center;
+    margin-bottom: 10px;
+  }
+  html.side-collapsed .acc-card:hover { background: var(--card-alt); }
+  html.side-collapsed .acc-meta,
+  html.side-collapsed .acc-caret { display: none; }
+  html.side-collapsed .acc-pop {
+    left: 74px;
+    right: auto;
+    width: 236px;
+    top: 86px;
+  }
+  html.mac-app.side-collapsed .acc-pop { top: 112px; }
+  html.side-collapsed .menu {
+    width: 100%;
+    align-items: center;
+  }
+  html.side-collapsed .menu a {
+    width: 44px;
+    height: 40px;
+    min-height: 40px;
+    padding: 0;
+    justify-content: center;
+    gap: 0;
+  }
+  html.side-collapsed .menu a span:not(.ico),
+  html.side-collapsed .menu .nav-badge { display: none; }
+  html.side-collapsed .side-tour,
+  html.side-collapsed .setup-hint,
+  html.side-collapsed .side-job {
+    width: 44px;
+    padding: 8px 0;
+    justify-content: center;
+  }
+  html.side-collapsed .side-tour span:not(.side-tour-ico),
+  html.side-collapsed .setup-hint span:not(.dot),
+  html.side-collapsed .side-job .side-job-label,
+  html.side-collapsed .side-job .side-job-go { display: none; }
+  html.side-collapsed .side-foot {
+    width: 100%;
+    justify-content: center;
+    padding-top: 10px;
+  }
+  html.side-collapsed .side-foot .mini { display: none; }
+  html.side-collapsed .view {
+    max-width: 1680px;
+  }
+}
 @media (max-width: 900px) {
   .shell { flex-direction: column; }
   .side { width: 100%; height: auto; position: static; flex-direction: row;
@@ -644,7 +729,16 @@ input[type="checkbox"] { accent-color: var(--accent); min-height: auto; }
 .g-manual-hint { font-size: 12px; margin: 6px 0 8px; }
 .g-manual-row { display: flex; gap: 8px; align-items: center; }
 .g-input { flex: 1; font-size: 12.5px; padding: 7px 10px; }
-.g-manual-msg { font-size: 12px; margin-top: 4px; min-height: 18px; color: var(--muted); }
+.g-textarea {
+  width: 100%; min-height: 78px; resize: vertical;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-size: 12px; line-height: 1.5; padding: 8px 10px;
+  border: 1px solid var(--line); border-radius: var(--radius-sm);
+  background: var(--card); color: var(--text);
+}
+.g-textarea:focus { outline: none; border-color: var(--accent); }
+.g-manual-actions { display: flex; gap: 8px; margin-top: 8px; flex-wrap: wrap; align-items: center; }
+.g-manual-msg { font-size: 12px; margin-top: 6px; min-height: 18px; color: var(--muted); line-height: 1.5; }
 .g-manual-msg.ok { color: var(--accent-fg); }
 .g-manual-msg.err { color: var(--danger); }
 .g3-res { margin-top: 14px; }
@@ -699,4 +793,51 @@ input[type="checkbox"] { accent-color: var(--accent); min-height: auto; }
 @media (prefers-reduced-motion: reduce) {
   ::view-transition-old(root), ::view-transition-new(root) { animation: none; }
   .view-enter { animation: none !important; }
+}
+
+/* ── macOS 原生客户端桌面精修（html.mac-app 由 Swift WKWebView 首帧注入）── */
+html.mac-app body {
+  font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "SF Pro Display", "PingFang SC", system-ui, sans-serif;
+  overscroll-behavior: none;
+}
+html.mac-app .side {
+  padding-top: 44px;
+  background: color-mix(in srgb, var(--card) 92%, var(--bg));
+  user-select: none;
+  -webkit-user-select: none;
+}
+html.mac-app .acc-pop {
+  top: 124px;
+  backdrop-filter: blur(18px);
+  -webkit-backdrop-filter: blur(18px);
+}
+html.mac-app .brand { padding: 0 8px 14px; }
+html.mac-app .logo {
+  background: linear-gradient(135deg, #10cf6a, #05964a);
+  box-shadow: 0 3px 10px rgba(7, 193, 96, .28);
+}
+html.mac-app .menu a {
+  min-height: 37px;
+  padding: 8px 11px;
+  border-radius: 9px;
+  font-size: 13.5px;
+}
+html.mac-app .menu a.active {
+  box-shadow: inset 0 0 0 1px var(--accent-line);
+}
+html.mac-app .view {
+  padding-top: 22px;
+}
+html.mac-app .ob-overlay,
+html.mac-app .disc-overlay {
+  padding-top: 44px;
+}
+html.mac-app ::-webkit-scrollbar { width: 6px; height: 6px; }
+html.mac-app ::-webkit-scrollbar-thumb {
+  background: color-mix(in srgb, var(--muted) 34%, transparent);
+  border: 1px solid transparent;
+  background-clip: content-box;
+}
+html.mac-app ::-webkit-scrollbar-thumb:hover {
+  background: color-mix(in srgb, var(--muted) 56%, transparent);
 }

@@ -9,10 +9,10 @@
  * 选中值经 SX.getAccount() 对所有页面可见；切换后当前页面自动重载。
  */
 (function () {
-  const PAGES_BUILTIN = ['chat', 'sns', 'stats', 'export', 'backup', 'mcp', 'logs', 'settings'];
+  const PAGES_BUILTIN = ['chat', 'sns', 'fav', 'stats', 'ai', 'export', 'backup', 'cloud', 'mcp', 'logs', 'settings'];
   // 静态资源缓存戳（同时作为页面模块的 ?v=）。改了 ui/ 下的 js/css 就 +1，
   // 并同步 siwx/ui/index.html 的 /common.js?v= 与 /app.js?v=（tests/test_version_sync.py 断言两者一致）。
-  const UI_VERSION = '2026102404';
+  const UI_VERSION = '2026120702';
   // 免责声明条款版本：条款有实质更新时改此值，控制台会要求重新确认
   const DISCLAIMER_VERSION = '20260925';
 
@@ -233,7 +233,7 @@
     // 取页期间旧内容还在，塞入瞬间白屏——这是「切页生硬」的来源之一
     let html;
     try {
-      const res = await fetch(base.html);
+      const res = await fetch(`${base.html}?v=${UI_VERSION}`);
       if (!res.ok) throw new Error(`页面加载失败 (${res.status})`);
       html = await res.text();
     } catch (e) {
@@ -824,6 +824,35 @@
     side.insertBefore(btn, foot);
     return btn;
   }
+
+  /* ── 侧边栏收起/展开（记忆状态 + 快捷键 ⌘\）── */
+  const SIDE_COLLAPSED_KEY = 'siwx-side-collapsed';
+  function applySideCollapsed(collapsed) {
+    document.documentElement.classList.toggle('side-collapsed', !!collapsed);
+    const btn = document.getElementById('side-toggle');
+    if (btn) {
+      btn.title = collapsed ? '展开侧边栏 (⌘\\)' : '收起侧边栏 (⌘\\)';
+      btn.setAttribute('aria-label', collapsed ? '展开侧边栏' : '收起侧边栏');
+      btn.setAttribute('aria-expanded', collapsed ? 'false' : 'true');
+    }
+  }
+  applySideCollapsed(localStorage.getItem(SIDE_COLLAPSED_KEY) === '1');
+  const sideToggleBtn = document.getElementById('side-toggle');
+  if (sideToggleBtn) {
+    sideToggleBtn.addEventListener('click', () => {
+      const next = !document.documentElement.classList.contains('side-collapsed');
+      localStorage.setItem(SIDE_COLLAPSED_KEY, next ? '1' : '0');
+      applySideCollapsed(next);
+    });
+  }
+  document.addEventListener('keydown', (ev) => {
+    if ((ev.metaKey || ev.ctrlKey) && ev.key === '\\') {
+      ev.preventDefault();
+      const next = !document.documentElement.classList.contains('side-collapsed');
+      localStorage.setItem(SIDE_COLLAPSED_KEY, next ? '1' : '0');
+      applySideCollapsed(next);
+    }
+  });
 
   initTheme();
   const themeBtn = document.getElementById('side-theme');

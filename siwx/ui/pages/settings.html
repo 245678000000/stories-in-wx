@@ -77,7 +77,19 @@
         <div id="s-ds-accounts" class="accounts"><div class="empty">加载中…</div></div>
         <div class="s-inline" style="margin-top:12px">
           <button class="btn btn-sm" id="s-ds-manual-toggle">＋ 手动添加数据目录</button>
+          <button class="btn btn-sm" id="s-ds-key-toggle">＋ 手动添加密钥</button>
           <button class="btn btn-sm" id="s-ds-refresh">刷新列表</button>
+        </div>
+        <div id="s-ds-key-box" class="g-manual hidden">
+          <div class="g-manual-title">手动导入微信数据库密钥</div>
+          <p class="dim g-manual-hint">支持粘贴 64 位十六进制主密钥（自动按各库 salt 派生）、单库原始密钥、<code>x'...'</code> 格式，或 JSON 密钥文本。验证通过后自动写入本地密钥库。</p>
+          <textarea id="s-ds-key-input" class="g-textarea" spellcheck="false" autocomplete="off"
+            placeholder="粘贴 64 位十六进制密钥，或包含密钥的 JSON / 多行文本…"></textarea>
+          <div class="g-manual-actions">
+            <button class="btn btn-primary" id="s-ds-key-save-dec">保存密钥并立即解密</button>
+            <button class="btn" id="s-ds-key-save">仅验证并保存</button>
+          </div>
+          <div id="s-ds-key-msg" class="g-manual-msg"></div>
         </div>
         <div id="s-ds-manual-box" class="g-manual hidden">
           <div class="g-manual-title">直接指定微信数据目录</div>

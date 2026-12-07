@@ -1,0 +1,34 @@
+<div class="fav-page" id="fav-page">
+  <header class="fav-head">
+    <div>
+      <h2>⭐ 微信收藏</h2>
+      <p id="fav-sub">本地只读浏览与导出你收藏的笔记、文章链接、图片、文件与聊天记录</p>
+    </div>
+    <div class="fav-export-ops">
+      <button type="button" class="btn" id="fav-exp-md">导出 Markdown</button>
+      <button type="button" class="btn" id="fav-exp-html">导出 HTML</button>
+      <button type="button" class="btn" id="fav-exp-json">导出 JSON</button>
+      <button type="button" class="btn btn-primary" id="fav-refresh">↻ 刷新</button>
+    </div>
+  </header>
+
+  <section class="fav-bar">
+    <input id="fav-q" type="search" placeholder="搜索收藏标题、正文、链接、来源联系人或标签…" aria-label="搜索收藏">
+    <div class="fav-chips" id="fav-kind-chips">
+      <button type="button" class="fav-chip on" data-kind="">全部</button>
+      <button type="button" class="fav-chip" data-kind="note">笔记</button>
+      <button type="button" class="fav-chip" data-kind="text">文本</button>
+      <button type="button" class="fav-chip" data-kind="link">链接</button>
+      <button type="button" class="fav-chip" data-kind="image">图片</button>
+      <button type="button" class="fav-chip" data-kind="file">文件</button>
+      <button type="button" class="fav-chip" data-kind="video">视频</button>
+      <button type="button" class="fav-chip" data-kind="record">聊天记录</button>
+      <button type="button" class="fav-chip" data-star="1">★ 星标</button>
+    </div>
+    <div class="fav-tags hidden" id="fav-tags"></div>
+  </section>
+
+  <div id="fav-list" class="fav-list">
+    <div class="fav-empty">正在读取本地收藏库…</div>
+  </div>
+</div>

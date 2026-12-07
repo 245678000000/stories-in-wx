@@ -281,7 +281,7 @@ function showExtract() {
   const isMac = navigator.platform === 'MacIntel' || navigator.platform.includes('Mac');
   body.innerHTML = `
     <h2 class="g-title">提取密钥并解密</h2>
-    ${isMac ? '<div class="g-macos-hint">macOS 提示：密钥在微信<b>登录期间</b>抓取——若密钥未缓存，请点击「提取并解密」后 <b>60 秒内重新登录微信</b>（完全退出再登录），已登录跑着的微信不会再触发。</div>' : ''}
+    ${isMac ? '<div class="g-macos-hint">macOS 提示：自动抓取密钥需要在微信<b>登录期间</b>进行（且通常需关闭 SIP）。如果你已经持有该账号的数据库密钥，可直接用下方<b>「手动添加密钥」</b>跳过自动抓取。</div>' : ''}
     <p class="dim g-desc" id="ob-extract-hint"></p>
     <div id="ob-wxwarn" class="ob-warn" hidden>
       <b>未检测到微信进程。</b>提取密钥需要微信正在运行并已登录；也可离线提取（仅使用已缓存的密钥）。
@@ -293,17 +293,36 @@ function showExtract() {
     <div class="ob-actions">
       <button class="btn" id="ob-back2">← 上一步</button>
       <button class="btn btn-primary" id="ob-run">提取并解密</button>
+      <button class="btn" id="ob-key-toggle">＋ 手动添加密钥</button>
       <button class="btn btn-primary hidden" id="ob-finish">完成并进入主界面</button>
+    </div>
+    <div class="g-manual" id="ob-key-box"${isMac ? '' : ' hidden'}>
+      <div class="g-manual-title">手动输入已有密钥（无需自动抓取 / 无需关闭 SIP）</div>
+      <p class="dim g-manual-hint">支持粘贴：64 位十六进制主密钥（自动按各库 salt 派生）、单库原始密钥、<code>x'...'</code> 格式，或 <code>all_keys.json</code> / 多行密钥文本。仅通过本地校验的密钥会被保存。</p>
+      <textarea id="ob-key-input" class="g-textarea" spellcheck="false" autocomplete="off"
+        placeholder="粘贴 64 位十六进制密钥，或包含密钥的 JSON / 多行文本…"></textarea>
+      <div class="g-manual-actions">
+        <button class="btn btn-primary" id="ob-key-save-dec">保存密钥并立即解密</button>
+        <button class="btn" id="ob-key-save">仅验证并保存</button>
+      </div>
+      <div id="ob-key-msg" class="g-manual-msg"></div>
     </div>
     <div id="ob-progress" class="progress hidden"><div class="bar"></div></div>
     <div id="ob-log" class="console hidden"></div>
     <div id="ob-result" class="g3-res"></div>`;
   const hint = body.querySelector('#ob-extract-hint');
   hint.textContent = state.account
-    ? `对 ${state.account.wxid} 一键提取密钥并解密${state.account.keys_cached ? `（${state.account.keys_cached}/${state.account.total_salts} 已缓存）` : ''}。请保持微信在线；已有缓存则秒回。`
+    ? `对 ${state.account.wxid} 一键提取密钥并解密${state.account.keys_cached ? `（${state.account.keys_cached}/${state.account.total_salts} 已缓存）` : ''}。已有密钥也可在下方手动粘贴。`
     : '';
   body.querySelector('#ob-back2').addEventListener('click', showAccounts);
   body.querySelector('#ob-run').addEventListener('click', tryRun);
+  body.querySelector('#ob-key-toggle').addEventListener('click', () => {
+    const box = body.querySelector('#ob-key-box');
+    box.hidden = !box.hidden;
+    if (!box.hidden) body.querySelector('#ob-key-input')?.focus();
+  });
+  body.querySelector('#ob-key-save').addEventListener('click', () => submitManualKey(false));
+  body.querySelector('#ob-key-save-dec').addEventListener('click', () => submitManualKey(true));
   body.querySelector('#ob-finish').addEventListener('click', () => {
     if (state.mode === 'first') showNextSteps();   // 先看「接下来做什么」总览，再进主界面
     else finish();
@@ -320,6 +339,94 @@ function showExtract() {
     body.querySelector('#ob-wxwarn').hidden = true;
     runExtract();
   });
+}
+
+async function submitManualKey(andDecrypt) {
+  if (state.running || !state.account) return;
+  const input = body.querySelector('#ob-key-input');
+  const msg = body.querySelector('#ob-key-msg');
+  const btnSave = body.querySelector('#ob-key-save');
+  const btnDec = body.querySelector('#ob-key-save-dec');
+  const keyText = (input.value || '').trim();
+  if (!keyText) {
+    msg.textContent = '请先粘贴密钥内容';
+    msg.className = 'g-manual-msg err';
+    return;
+  }
+  btnSave.disabled = true;
+  btnDec.disabled = true;
+  msg.textContent = '正在校验密钥并派生各数据库密钥（约 1～3 秒）…';
+  msg.className = 'g-manual-msg';
+  try {
+    const r = await fetch('/api/keys/import', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ key_text: keyText, db_dir: state.account.db_dir }),
+    });
+    const d = await r.json();
+    if (!body || !msg || !body.contains(msg)) return;
+    if (d.ok) {
+      msg.textContent = d.message || `验证通过：${d.verified}/${d.total_salts}`;
+      msg.className = 'g-manual-msg ok';
+      state.account.keys_cached = d.verified;
+      state.account.total_salts = d.total_salts;
+      input.value = '';
+      if (andDecrypt) {
+        runDecryptOnly(d);
+      }
+    } else {
+      msg.textContent = d.error || '密钥校验未通过';
+      msg.className = 'g-manual-msg err';
+    }
+  } catch (e) {
+    if (body && msg && body.contains(msg)) {
+      msg.textContent = `导入失败：${e.message}`;
+      msg.className = 'g-manual-msg err';
+    }
+  } finally {
+    if (body && btnSave && body.contains(btnSave)) btnSave.disabled = false;
+    if (body && btnDec && body.contains(btnDec)) btnDec.disabled = false;
+  }
+}
+
+function runDecryptOnly(importInfo) {
+  state.running = true;
+  const runBtn = body.querySelector('#ob-run');
+  const finishBtn = body.querySelector('#ob-finish');
+  const progress = body.querySelector('#ob-progress');
+  const logBox = body.querySelector('#ob-log');
+  const resBox = body.querySelector('#ob-result');
+  runBtn.disabled = true;
+  finishBtn.classList.add('hidden');
+  progress.classList.remove('hidden');
+  logBox.classList.remove('hidden');
+  logBox.innerHTML = '';
+  resBox.innerHTML = '';
+  startJob({ mode: 'decrypt', db_dir: state.account.db_dir },
+    logs => { if (body && logBox && body.contains(logBox)) renderLog(logBox, logs); },
+    job => {
+      if (!body || !resBox) return;
+      state.running = false;
+      progress.classList.add('hidden');
+      if (job.error) {
+        resBox.innerHTML = `<span class="badge badge-none">解密失败：${esc(job.error)}</span>`;
+        runBtn.disabled = false;
+        if (state.mode === 'first') addSkipExit(resBox);
+        return;
+      }
+      const accs = (job.report && job.report.accounts) || [];
+      const mine = accs[0];
+      const dec = mine && mine.decrypt;
+      const v = importInfo ? importInfo.verified : (state.account.keys_cached || 0);
+      const t = importInfo ? importInfo.total_salts : (state.account.total_salts || 0);
+      const full = t > 0 && v >= t;
+      resBox.innerHTML =
+        (t ? `<span class="badge ${full ? 'badge-full' : 'badge-part'}">密钥 ${v}/${t}</span> ` : '') +
+        (dec ? `<span class="badge badge-full">解密 ${dec.ok} 库（缓存 ${dec.cached || 0}）</span>` : '<span class="badge badge-full">解密完成</span>');
+      runBtn.classList.add('hidden');
+      finishBtn.classList.remove('hidden');
+      if (body.contains(resBox)) resBox.scrollIntoView({ block: 'nearest' });
+    });
 }
 
 function tryRun() {

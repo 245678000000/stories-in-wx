@@ -1,5 +1,10 @@
 /* 聊天统计页 —— 账号来自全局账号卡（SX.getAccount），本页不再自选 */
 import { createDropdown, createDatePicker } from '/widgets.js?v=2026100601';
+import {
+  mountWrappedAnnual,
+  unmountWrappedAnnual,
+  exportWrappedAnnualHtml,
+} from './annual_wrapped.js?v=2026120702';
 
 const { esc, fmtDate, fetchJSON, getAccount, go, toast } = window.SX;
 
@@ -7,7 +12,11 @@ function el(id) { return document.getElementById(id); }
 function nf(n) { return (Number(n) || 0).toLocaleString('zh-CN'); }
 
 let account = null;
+let viewMode = 'annual';         // 'annual' 年度报告 / 'overview' 常规统计
 let lastData = null;
+let lastAnnual = null;
+let yearList = [];               // [{ year, chat_total, sns_total, sns_my_posts }]
+let selectedYear = null;
 let busy = false;
 let pendingLoad = 0;             // busy 期间用户又改了筛选：0 无 / 1 普通刷新 / 2 强刷
 let rangeDrop = null;
@@ -437,6 +446,544 @@ async function load(force) {
   }
 }
 
+/* ── 年度报告：头像 / 365 天热力图 / 完整年报渲染 / HTML 导出 ── */
+function avaHtml(wxid, name, cls) {
+  const initial = ((name || wxid || '?').replace(/^wxid_/, '').trim()[0] || '?').toUpperCase();
+  const src = `/api/chat/avatar?account=${encodeURIComponent(account)}&username=${encodeURIComponent(wxid || '')}`;
+  return `<span class="${cls}"><span>${esc(initial)}</span><img src="${src}" alt="" loading="lazy" onerror="this.remove()"></span>`;
+}
+
+function renderHeatmap(year, pairs) {
+  const map = new Map();
+  const vals = [];
+  for (const [d, c] of (pairs || [])) {
+    map.set(d, c);
+    if (c > 0) vals.push(c);
+  }
+  vals.sort((a, b) => a - b);
+  const q = (p) => vals.length ? vals[Math.min(vals.length - 1, Math.floor(vals.length * p))] : 1;
+  const t1 = Math.max(1, q(0.25));
+  const t2 = Math.max(t1 + 1, q(0.55));
+  const t3 = Math.max(t2 + 1, q(0.82));
+  const level = (c) => {
+    if (!c) return 0;
+    if (c <= t1) return 1;
+    if (c <= t2) return 2;
+    if (c <= t3) return 3;
+    return 4;
+  };
+
+  const jan1 = new Date(year, 0, 1);
+  const dec31 = new Date(year, 11, 31);
+  // 周一=0 .. 周日=6
+  const startDow = (jan1.getDay() + 6) % 7;
+  const cell = 12, gap = 3, step = cell + gap;
+  const padL = 30, padT = 22;
+
+  let rects = '';
+  let monthLabels = '';
+  let lastMon = -1;
+  let maxCol = 0;
+  const cur = new Date(year, 0, 1);
+  let dayIndex = 0;
+  while (cur <= dec31) {
+    const col = Math.floor((startDow + dayIndex) / 7);
+    const row = (startDow + dayIndex) % 7;
+    if (col > maxCol) maxCol = col;
+    const m = cur.getMonth();
+    const dStr = `${year}-${String(m + 1).padStart(2, '0')}-${String(cur.getDate()).padStart(2, '0')}`;
+    const cnt = map.get(dStr) || 0;
+    const lv = level(cnt);
+    const x = padL + col * step;
+    const y = padT + row * step;
+    if (m !== lastMon) {
+      lastMon = m;
+      monthLabels += `<text x="${x}" y="13" style="font-size:10.5px">${m + 1}月</text>`;
+    }
+    rects += `<rect class="an-hm-cell an-hm-lv${lv}" x="${x}" y="${y}" width="${cell}" height="${cell}">
+      <title>${dStr}：${nf(cnt)} 条消息</title></rect>`;
+    cur.setDate(cur.getDate() + 1);
+    dayIndex += 1;
+  }
+
+  const W = padL + (maxCol + 1) * step + 6;
+  const H = padT + 7 * step + 4;
+  const weekLabels = [['一', 0], ['三', 2], ['五', 4], ['日', 6]].map(([t, r]) =>
+    `<text x="${padL - 8}" y="${padT + r * step + 10}" text-anchor="end" style="font-size:10px">${t}</text>`
+  ).join('');
+
+  return `<div class="an-hm-wrap">
+    <svg class="st-chart an-hm-svg" viewBox="0 0 ${W} ${H}" role="img" aria-label="${year} 年每日聊天热力图">
+      ${monthLabels}${weekLabels}${rects}
+    </svg>
+  </div>
+  <div class="an-hm-foot">
+    <span>共点亮 ${vals.length} 个有聊天的日子 · 悬停方格查看单日精确消息数</span>
+    <span class="an-hm-legend">少
+      <span class="an-hm-swatch an-hm-lv0"></span>
+      <span class="an-hm-swatch an-hm-lv1"></span>
+      <span class="an-hm-swatch an-hm-lv2"></span>
+      <span class="an-hm-swatch an-hm-lv3"></span>
+      <span class="an-hm-swatch an-hm-lv4"></span>多
+    </span>
+  </div>`;
+}
+
+function renderAnnualContacts(rows) {
+  if (!rows || !rows.length) return '<div class="st-empty">该年份暂无私聊互动记录</div>';
+  const max = Math.max(...rows.map(r => r.count), 1);
+  return `<table class="st-table">
+    <thead><tr>
+      <th></th><th>好友</th><th class="col-share">占比</th>
+      <th class="col-num">陪伴天数</th><th class="col-num">单日最高</th><th class="col-num">全年消息</th>
+    </tr></thead>
+    <tbody>${rows.map((r, i) => `
+      <tr style="--i:${i}">
+        <td class="idx">${i + 1}</td>
+        <td class="nm">
+          <div class="an-contact-cell">
+            ${avaHtml(r.wxid, r.name, 'an-table-ava')}
+            <div style="min-width:0">
+              <div>${esc(r.name)}</div>
+              <span class="an-contact-meta">${r.first_day ? `${esc(r.first_day.slice(5))} ~ ${esc(r.last_day.slice(5))}` : ''} · 占私聊 ${r.share}%</span>
+            </div>
+          </div>
+        </td>
+        <td><span class="st-mini"><span class="track">
+          <span class="fill" data-w="${(r.count / max * 100).toFixed(1)}"></span>
+        </span></span></td>
+        <td class="num">${nf(r.active_days)} 天</td>
+        <td class="num" title="${esc(r.peak_day || '')}">${nf(r.peak_day_count)}</td>
+        <td class="num">${nf(r.count)}</td>
+      </tr>`).join('')}</tbody>
+  </table>`;
+}
+
+function renderMiniRank(rows, unit) {
+  if (!rows || !rows.length) return '<div class="st-empty">暂无互动记录</div>';
+  return `<div class="an-mini-list">${rows.map((r, i) => `
+    <div class="an-mini-row">
+      <span class="dim" style="width:18px;text-align:right">${i + 1}</span>
+      ${avaHtml(r.wxid, r.name, 'an-table-ava')}
+      <span class="nm" title="${esc(r.name)}">${esc(r.name)}</span>
+      <span class="ct">${nf(r.count)} ${esc(unit)}</span>
+    </div>`).join('')}</div>`;
+}
+
+function renderAnnual(rep) {
+  const body = el('st-body');
+  if (!body) return;
+
+  // 若后端已返回七幕电影级年度数据，直接挂载沉浸式七幕舞台
+  if (rep && rep.wrapped) {
+    mountWrappedAnnual(body, rep, {
+      onExport: () => exportAnnualHtml(rep),
+    });
+    const meta = el('st-meta');
+    if (meta) {
+      meta.textContent = `${rep.year} 年度七幕典藏 · 统计于 ${SX.timeStr((rep.generated_at || Date.now() / 1000) * 1000)}`;
+    }
+    return;
+  }
+
+  unmountWrappedAnnual();
+  const c = rep.chat || {};
+  const s = rep.sns || {};
+  const p = rep.persona || {};
+  const year = rep.year;
+
+  const yoyHtml = c.yoy_pct === null || c.yoy_pct === undefined
+    ? ''
+    : `<span class="an-yoy ${c.yoy_pct >= 0 ? 'up' : 'down'}">${c.yoy_pct >= 0 ? '↑ +' : '↓ '}${c.yoy_pct}%</span>`;
+
+  const streak = c.longest_streak || {};
+  const busiest = c.busiest_day || {};
+  const top1 = (c.top_contacts || [])[0] || null;
+  const late = c.late_night || {};
+  const attendPct = c.days_in_year ? Math.round((c.active_days || 0) / c.days_in_year * 100) : 0;
+
+  // 朋友圈篇章
+  let snsHtml = '';
+  if (s.available) {
+    const snsMonths = (s.by_month || new Array(12).fill(0)).map((cnt, i) => ({
+      month: `${year}-${String(i + 1).padStart(2, '0')}`,
+      count: cnt,
+    }));
+    const topPostsHtml = (s.top_posts || []).length
+      ? `<div class="an-sns-posts">${s.top_posts.map(pt => `
+          <div class="an-sns-post">
+            <div class="an-sns-post-date">${esc(pt.date)}${pt.media_count ? ` · ${pt.media_count} 个媒体` : ''}</div>
+            <div class="an-sns-post-txt">${esc(pt.text)}</div>
+            <div class="an-sns-post-meta">
+              <span>❤️ ${nf(pt.likes)} 赞</span>
+              <span>💬 ${nf(pt.comments)} 评</span>
+            </div>
+          </div>`).join('')}</div>`
+      : '<div class="st-empty">该年份暂未发现本人发布的朋友圈动态</div>';
+
+    const locHtml = (s.locations || []).length
+      ? `<div class="an-loc-list">${s.locations.map(l =>
+          `<span class="an-loc-pill">📍 ${esc(l.name)} × ${l.count}</span>`).join('')}</div>`
+      : '';
+
+    snsHtml = `
+      <div class="an-section-title">
+        <h2>🌅 ${year} 年度朋友圈足迹</h2>
+        <span class="hint">统计自已解密的本地朋友圈库 sns.db</span>
+      </div>
+      <div class="st-cards">
+        <div class="st-card" style="--i:0">
+          <div class="k">本人发布动态</div>
+          <div class="v">${nf(s.my_posts)}</div>
+          <div class="s">配图 ${nf(s.my_images)} 张 · 视频 ${nf(s.my_videos)} 条</div>
+        </div>
+        <div class="st-card" style="--i:1">
+          <div class="k">收获互动</div>
+          <div class="v">${nf((s.my_likes_received || 0) + (s.my_comments_received || 0))}</div>
+          <div class="s">获赞 ${nf(s.my_likes_received)} · 评论 ${nf(s.my_comments_received)}</div>
+        </div>
+        <div class="st-card" style="--i:2">
+          <div class="k">送出互动</div>
+          <div class="v">${nf((s.my_likes_given || 0) + (s.my_comments_given || 0))}</div>
+          <div class="s">点赞 ${nf(s.my_likes_given)} · 评论 ${nf(s.my_comments_given)}</div>
+        </div>
+        <div class="st-card" style="--i:3">
+          <div class="k">年度刷圈总量</div>
+          <div class="v">${nf(s.timeline_total)}</div>
+          <div class="s">覆盖 ${nf(s.active_friends)} 位好友动态</div>
+        </div>
+      </div>
+
+      <div class="st-grid">
+        <div class="st-panel st-full" style="--i:0">
+          <div class="st-panel-head">
+            <h2>年度最热朋友圈 Top ${(s.top_posts || []).length}</h2>
+            <span class="hint">按点赞与评论互动热度排序</span>
+          </div>
+          ${topPostsHtml}
+          ${locHtml}
+        </div>
+
+        <div class="st-panel" style="--i:1">
+          <div class="st-panel-head"><h2>❤️ 铁杆点赞王</h2><span class="hint">给你的朋友圈点赞最多</span></div>
+          ${renderMiniRank(s.top_likers, '赞')}
+        </div>
+
+        <div class="st-panel" style="--i:2">
+          <div class="st-panel-head"><h2>💬 评论区常客</h2><span class="hint">给你的朋友圈评论最多</span></div>
+          ${renderMiniRank(s.top_commenters, '评')}
+        </div>
+
+        <div class="st-panel" style="--i:3">
+          <div class="st-panel-head"><h2>📣 朋友圈刷屏榜</h2><span class="hint">今年发圈最勤快的好友</span></div>
+          ${renderMiniRank(s.top_posters, '条')}
+        </div>
+
+        <div class="st-panel" style="--i:4">
+          <div class="st-panel-head"><h2>朋友圈月度节奏</h2><span class="hint">1 月 ~ 12 月动态分布</span></div>
+          ${monthBars(snsMonths)}
+        </div>
+      </div>`;
+  } else {
+    snsHtml = `<div class="st-panel"><div class="st-panel-head"><h2>🌅 ${year} 年度朋友圈足迹</h2></div>
+      <div class="st-empty">该账号尚未解密朋友圈数据库 sns.db，解密后刷新即可查看朋友圈年度报告。</div></div>`;
+  }
+
+  body.innerHTML = `
+    <section class="an-hero">
+      <div class="an-hero-main">
+        <div class="an-eyebrow">✨ ${year} 年度微信记忆报告</div>
+        <h1 class="an-persona-title">${esc(p.title || `${year} 年度报告`)}</h1>
+        <p class="an-persona-sub">${esc(p.subtitle || '')}</p>
+        <div class="an-tags">${(p.tags || []).map(t => `<span class="an-tag">${esc(t)}</span>`).join('')}</div>
+      </div>
+      <div class="an-hero-owner">
+        ${avaHtml(rep.account, rep.owner_name, 'an-owner-ava')}
+        <div class="an-owner-name">${esc(rep.owner_name || rep.account)}</div>
+        <div class="an-owner-year">${year}.01.01 — ${year}.12.31</div>
+      </div>
+    </section>
+
+    <div class="st-cards">
+      <div class="st-card" style="--i:0">
+        <div class="k">年度消息总量 ${yoyHtml}</div>
+        <div class="v">${nf(c.total)}</div>
+        <div class="s">活跃日均 ${nf(c.per_active_day)} 条${c.prev_year_total ? ` · 去年 ${nf(c.prev_year_total)}` : ''}</div>
+      </div>
+      <div class="st-card" style="--i:1">
+        <div class="k">年度活跃天数</div>
+        <div class="v">${nf(c.active_days)} 天</div>
+        <div class="s">占本年已过天数的 ${attendPct}%</div>
+      </div>
+      <div class="st-card" style="--i:2">
+        <div class="k">最长连续聊天</div>
+        <div class="v">${nf(streak.days || 0)} 天</div>
+        <div class="s">${streak.start ? `${esc(streak.start.slice(5))} 至 ${esc(streak.end.slice(5))}` : '—'}</div>
+      </div>
+      <div class="st-card" style="--i:3">
+        <div class="k">年度互动会话</div>
+        <div class="v">${nf(c.chat_count)}</div>
+        <div class="s">其中私聊好友 ${nf(c.private_chat_count)} 位</div>
+      </div>
+    </div>
+
+    <div class="an-highlights">
+      <div class="an-hl" style="--i:0">
+        <div class="an-hl-k">🏆 年度话痨之日</div>
+        <div class="an-hl-v">${busiest.date ? esc(busiest.date) : '—'}</div>
+        <div class="an-hl-desc">${busiest.count
+          ? `这一天一共收发了 <b>${nf(busiest.count)}</b> 条消息${busiest.top_contact ? `，聊得最多的是 <b>${esc(busiest.top_contact.name)}</b>（${nf(busiest.top_contact.count)} 条）` : ''}。`
+          : '该年份暂无聊天记录。'}</div>
+      </div>
+      <div class="an-hl" style="--i:1">
+        <div class="an-hl-k">💚 年度头号密友</div>
+        ${top1 ? `
+          <div class="an-hl-person">
+            ${avaHtml(top1.wxid, top1.name, 'an-mini-ava')}
+            <div style="min-width:0">
+              <div class="an-hl-v" style="font-size:19px">${esc(top1.name)}</div>
+              <div class="an-hl-desc">全年 <b>${nf(top1.count)}</b> 条（占私聊 ${top1.share}%），陪伴 <b>${nf(top1.active_days)}</b> 天，单日最高 ${nf(top1.peak_day_count)} 条。</div>
+            </div>
+          </div>` : '<div class="an-hl-v">—</div><div class="an-hl-desc">该年份暂无私聊数据。</div>'}
+      </div>
+      <div class="an-hl" style="--i:2">
+        <div class="an-hl-k">🌙 深夜熬夜指数（00:00–05:00）</div>
+        <div class="an-hl-v">${nf(late.count || 0)} 条</div>
+        <div class="an-hl-desc">${c.total
+          ? `占全年消息的 <b>${late.ratio || 0}%</b>${late.peak_day ? `；最晚/最热熬夜日在 <b>${esc(late.peak_day)}</b>（凌晨 ${nf(late.peak_day_count)} 条）` : ''}。`
+          : '—'}</div>
+      </div>
+    </div>
+
+    <div class="st-panel st-full" style="--i:1">
+      <div class="st-panel-head">
+        <h2>📅 ${year} 全年聊天热力日历</h2>
+        <span class="hint">${c.busiest_month ? `最热闹：${esc(c.busiest_month.label)}（${nf(c.busiest_month.count)} 条）` : ''}${c.quietest_month && c.quietest_month.month !== c.busiest_month?.month ? ` · 最安静：${esc(c.quietest_month.label)}` : ''}</span>
+      </div>
+      ${renderHeatmap(year, c.heatmap)}
+    </div>
+
+    <div class="st-grid">
+      <div class="st-panel st-full" style="--i:2">
+        <div class="st-panel-head">
+          <h2>${year} 年 12 个月聊天节奏</h2>
+          <span class="hint">绿柱 = 全年峰值月份</span>
+        </div>
+        ${monthBars(c.by_month || [])}
+      </div>
+
+      <div class="st-panel" style="--i:3">
+        <div class="st-panel-head">
+          <h2>年度消息类型分布</h2>
+          <span class="hint">${(c.type_groups || []).length} 类</span>
+        </div>
+        ${(c.type_groups || []).length ? donut(c.type_groups) : '<div class="st-empty">暂无数据</div>'}
+      </div>
+
+      <div class="st-panel" style="--i:4">
+        <div class="st-panel-head">
+          <h2>星期与周末分布</h2>
+          <span class="hint">周末占比 ${c.weekend_ratio || 0}%</span>
+        </div>
+        ${weekdayBars(c.by_weekday || [0, 0, 0, 0, 0, 0, 0])}
+      </div>
+
+      <div class="st-panel st-full" style="--i:5">
+        <div class="st-panel-head">
+          <h2>24 小时聊天作息钟</h2>
+          <span class="hint">峰值 ${String(c.peak_hour || 0).padStart(2, '0')}:00</span>
+        </div>
+        ${hourBars(c.by_hour || new Array(24).fill(0))}
+      </div>
+
+      <div class="st-panel st-full" style="--i:6">
+        <div class="st-panel-head">
+          <h2>💚 ${year} 年度私聊亲密榜</h2>
+          <span class="hint">Top ${(c.top_contacts || []).length} · 仅统计私聊</span>
+        </div>
+        ${renderAnnualContacts(c.top_contacts)}
+      </div>
+    </div>
+
+    ${snsHtml}
+  `;
+
+  startAnimations();
+  const meta = el('st-meta');
+  if (meta) {
+    meta.textContent = `${year} 年度 · 统计于 ${SX.timeStr((rep.generated_at || Date.now() / 1000) * 1000)}`;
+  }
+}
+
+function exportAnnualHtml(rep) {
+  if (!rep) { toast('请先加载年度报告', true); return; }
+  if (rep.wrapped) {
+    exportWrappedAnnualHtml(rep);
+    return;
+  }
+  const c = rep.chat || {};
+  const s = rep.sns || {};
+  const p = rep.persona || {};
+  const year = rep.year;
+  const topRows = (c.top_contacts || []).slice(0, 10).map((r, i) => `
+    <tr><td>${i + 1}</td><td><b>${esc(r.name)}</b></td><td>${nf(r.active_days)} 天</td>
+    <td>${nf(r.peak_day_count)}</td><td><b>${nf(r.count)}</b> (${r.share}%)</td></tr>`).join('');
+  const snsPosts = (s.top_posts || []).map(pt => `
+    <div class="post"><div class="dim">${esc(pt.date)}</div><div>${esc(pt.text)}</div>
+    <div class="meta">❤️ ${nf(pt.likes)} 赞 · 💬 ${nf(pt.comments)} 评</div></div>`).join('');
+  const hmSvg = renderHeatmap(year, c.heatmap);
+  const monSvg = monthBars(c.by_month || []);
+
+  const html = `<!DOCTYPE html>
+<html lang="zh-CN"><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>${year} 微信年度报告 · ${esc(rep.owner_name || rep.account)}</title>
+<style>
+  :root{--bg:#f6f6f4;--card:#fff;--card-alt:#f7f8f6;--line:#e4e6e1;--line-soft:#eff1ed;--line-strong:#cfd4cb;--text:#1b1f1a;--muted:#667063;--accent:#07c160;--accent-fg:#059148;--accent-soft:#e8f8ef;--accent-line:#b6ebd0}
+  *{box-sizing:border-box}body{margin:0;padding:28px 16px;background:var(--bg);color:var(--text);font:14px/1.6 -apple-system,BlinkMacSystemFont,"PingFang SC","Microsoft YaHei",sans-serif}
+  .wrap{max-width:920px;margin:0 auto;display:flex;flex-direction:column;gap:18px}
+  .hero{background:radial-gradient(500px 220px at 90% 0,rgba(7,193,96,.15),transparent 70%),var(--card);border:1px solid var(--accent-line);border-radius:16px;padding:26px}
+  .badge{display:inline-block;padding:3px 12px;border-radius:999px;background:var(--accent-soft);color:var(--accent-fg);font-size:12px;font-weight:700}
+  h1{margin:10px 0 6px;font-size:28px}h2{margin:0 0 12px;font-size:16px}.dim{color:var(--muted);font-size:12.5px}
+  .tags{display:flex;gap:8px;flex-wrap:wrap;margin-top:12px}.tag{padding:4px 11px;border-radius:999px;border:1px solid var(--line);font-size:12px;background:#fff}
+  .grid4{display:grid;grid-template-columns:repeat(auto-fit,minmax(180px,1fr));gap:12px}
+  .card{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:16px 18px}
+  .k{font-size:12px;color:var(--muted);font-weight:700}.v{font-size:26px;font-weight:800;margin:6px 0 2px}
+  table{width:100%;border-collapse:collapse;font-size:13px}th,td{padding:8px 10px;border-bottom:1px solid var(--line-soft);text-align:left}th{color:var(--muted);font-size:12px}
+  .st-chart{width:100%;display:block}.st-chart text{fill:var(--muted);font-family:inherit}.st-chart .axis{stroke:var(--line-strong)}.st-chart .grid{stroke:var(--line-soft);stroke-dasharray:2 3}.st-chart .bar{fill:var(--accent)}.st-chart .bar-dim{fill:var(--line-strong)}
+  .an-hm-wrap{overflow-x:auto}.an-hm-svg{width:100%;min-width:640px}.an-hm-cell{rx:2.5;ry:2.5}.an-hm-lv0{fill:#eef1ec}.an-hm-lv1{fill:#bcecd0}.an-hm-lv2{fill:#76d99e}.an-hm-lv3{fill:#2cc973}.an-hm-lv4{fill:#07c160}
+  .an-hm-foot{display:flex;justify-content:space-between;margin-top:8px;font-size:12px;color:var(--muted)}.an-hm-swatch{display:inline-block;width:10px;height:10px;border-radius:2px;margin:0 1px}
+  .posts{display:grid;grid-template-columns:repeat(auto-fit,minmax(240px,1fr));gap:10px}.post{background:var(--card-alt);border:1px solid var(--line);border-radius:10px;padding:12px}.meta{color:var(--accent-fg);font-weight:700;font-size:12px;margin-top:6px}
+</style></head><body><div class="wrap">
+  <div class="hero">
+    <span class="badge">✨ ${year} 微信年度记忆 · ${esc(rep.owner_name || rep.account)}</span>
+    <h1>${esc(p.title || `${year} 年度报告`)}</h1>
+    <div class="dim">${esc(p.subtitle || '')}</div>
+    <div class="tags">${(p.tags || []).map(t => `<span class="tag">${esc(t)}</span>`).join('')}</div>
+  </div>
+  <div class="grid4">
+    <div class="card"><div class="k">年度消息总量</div><div class="v">${nf(c.total)}</div><div class="dim">活跃日均 ${nf(c.per_active_day)} 条</div></div>
+    <div class="card"><div class="k">活跃天数</div><div class="v">${nf(c.active_days)} 天</div><div class="dim">最长连聊 ${nf((c.longest_streak || {}).days || 0)} 天</div></div>
+    <div class="card"><div class="k">年度话痨日</div><div class="v" style="font-size:20px">${esc((c.busiest_day || {}).date || '—')}</div><div class="dim">当日 ${nf((c.busiest_day || {}).count || 0)} 条</div></div>
+    <div class="card"><div class="k">深夜消息 (0–5点)</div><div class="v">${nf((c.late_night || {}).count || 0)}</div><div class="dim">占比 ${(c.late_night || {}).ratio || 0}%</div></div>
+  </div>
+  <div class="card"><h2>📅 ${year} 全年聊天热力日历</h2>${hmSvg}</div>
+  <div class="card"><h2>📊 ${year} 12 个月聊天节奏</h2>${monSvg}</div>
+  <div class="card"><h2>💚 年度私聊亲密榜 Top 10</h2><table><thead><tr><th>#</th><th>好友</th><th>陪伴天数</th><th>单日最高</th><th>全年消息</th></tr></thead><tbody>${topRows || '<tr><td colspan="5">暂无数据</td></tr>'}</tbody></table></div>
+  ${s.available ? `<div class="card"><h2>🌅 ${year} 年度朋友圈成绩单</h2>
+    <div class="dim" style="margin-bottom:10px">本人发布 <b>${nf(s.my_posts)}</b> 条（配图 ${nf(s.my_images)} 张 · 视频 ${nf(s.my_videos)} 条）· 获赞 ${nf(s.my_likes_received)} · 获评 ${nf(s.my_comments_received)} · 刷圈 ${nf(s.timeline_total)} 条</div>
+    ${snsPosts ? `<div class="posts">${snsPosts}</div>` : ''}
+  </div>` : ''}
+  <div class="dim" style="text-align:center">由本地 stories-in-wx 生成 · 全程离线不上传隐私</div>
+</div></body></html>`;
+
+  const blob = new Blob([html], { type: 'text/html;charset=utf-8' });
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(blob);
+  a.download = `微信年度报告_${year}.html`;
+  a.click();
+  URL.revokeObjectURL(a.href);
+  toast(`已导出 ${year} 年度报告 HTML`);
+}
+
+function renderYearPills() {
+  const wrap = el('st-year-pills');
+  if (!wrap) return;
+  if (!yearList.length) {
+    wrap.innerHTML = '<span class="dim">暂无年份数据</span>';
+    return;
+  }
+  wrap.innerHTML = yearList.map(y => `
+    <button type="button" class="st-year-pill${y.year === selectedYear ? ' on' : ''}"
+      data-year="${y.year}" title="聊天 ${nf(y.chat_total)} 条 · 朋友圈 ${nf(y.sns_total)} 条">${y.year} 年</button>
+  `).join('');
+  wrap.querySelectorAll('.st-year-pill').forEach(btn => {
+    btn.addEventListener('click', () => {
+      const y = Number(btn.dataset.year);
+      if (y === selectedYear && lastAnnual) return;
+      selectedYear = y;
+      renderYearPills();
+      loadAnnual(false);
+    });
+  });
+}
+
+async function loadAnnualYears(force) {
+  const qs = new URLSearchParams({ account });
+  if (force) qs.set('refresh', '1');
+  const d = await fetchJSON(`/api/stats/annual/years?${qs}`);
+  if (gone()) return;
+  yearList = d.years || [];
+  if (!selectedYear || !yearList.some(x => x.year === selectedYear)) {
+    selectedYear = d.default_year || (yearList[0] && yearList[0].year) || new Date().getFullYear();
+  }
+  renderYearPills();
+}
+
+async function loadAnnual(force) {
+  if (!account) return;
+  if (busy) {
+    pendingLoad = Math.max(pendingLoad, force ? 2 : 1);
+    return;
+  }
+  busy = true;
+  const rf = el('st-refresh');
+  if (rf) rf.disabled = true;
+  const body = el('st-body');
+  if (force || !lastAnnual) {
+    setEmpty(false);
+    if (body) body.innerHTML = `<div class="st-loading">${force ? '正在重新生成年度报告…' : '正在生成年度报告…'}</div>`;
+  } else {
+    const m = el('st-meta');
+    if (m) m.textContent = '正在切换年份…';
+  }
+  try {
+    if (force || !yearList.length) {
+      await loadAnnualYears(force);
+      if (gone()) return;
+    }
+    const qs = new URLSearchParams({ account });
+    if (selectedYear) qs.set('year', String(selectedYear));
+    if (force) qs.set('refresh', '1');
+    const rep = await fetchJSON(`/api/stats/annual?${qs}`);
+    if (gone()) return;
+    lastAnnual = rep;
+    selectedYear = rep.year;
+    renderYearPills();
+    setEmpty(false);
+    renderAnnual(rep);
+  } catch (e) {
+    if (gone()) return;
+    if (lastAnnual) {
+      setEmpty(true, `<div class="st-err">年度报告加载失败：${esc(e.message)}（下方为上次结果）</div>`);
+    } else {
+      if (body) body.innerHTML = '';
+      setEmpty(true, `<div class="st-err">年度报告加载失败：${esc(e.message)}</div>
+        <div class="st-retry"><button class="btn" id="st-retry" type="button">重试</button></div>`);
+      el('st-retry')?.addEventListener('click', () => loadAnnual(true));
+    }
+  } finally {
+    busy = false;
+    if (rf) rf.disabled = false;
+    if (pendingLoad) {
+      const f = pendingLoad > 1;
+      pendingLoad = 0;
+      if (viewMode === 'annual') loadAnnual(f);
+      else load(f);
+    }
+  }
+}
+
+function syncModeUI() {
+  const isAnnual = viewMode === 'annual';
+  el('st-tab-annual')?.classList.toggle('on', isAnnual);
+  el('st-tab-annual')?.setAttribute('aria-selected', String(isAnnual));
+  el('st-tab-overview')?.classList.toggle('on', !isAnnual);
+  el('st-tab-overview')?.setAttribute('aria-selected', String(!isAnnual));
+  el('st-year-wrap')?.classList.toggle('hidden', !isAnnual);
+  el('st-range-wrap')?.classList.toggle('hidden', isAnnual);
+  el('st-export-annual')?.classList.toggle('hidden', !isAnnual);
+}
+
 /** 自定义范围：范围下拉切到「自定义日期」时显示两个自绘日期框 */
 function syncCustomVisible() {
   const on = rangeDrop ? rangeDrop.value === 'custom' : false;
@@ -457,6 +1004,10 @@ function syncCustomVisible() {
 
 async function init() {
   account = getAccount();
+  lastData = null;
+  lastAnnual = null;
+  yearList = [];
+  selectedYear = null;
   if (!account) {
     setEmpty(true, '还没有解密产物。<br><br><button class="btn btn-primary" id="st-go-guide" type="button">去添加账号</button>');
     el('st-go-guide')?.addEventListener('click', () => window.__sxOnboarding?.open('add'));
@@ -485,18 +1036,40 @@ async function init() {
   if (rf) rf.disabled = true;
   const body = el('st-body');
   try {
+    el('st-tab-annual')?.addEventListener('click', () => {
+      if (viewMode === 'annual') return;
+      viewMode = 'annual';
+      syncModeUI();
+      if (lastAnnual) { setEmpty(false); renderAnnual(lastAnnual); }
+      else loadAnnual(false);
+    });
+    el('st-tab-overview')?.addEventListener('click', () => {
+      if (viewMode === 'overview') return;
+      unmountWrappedAnnual();
+      viewMode = 'overview';
+      syncModeUI();
+      syncCustomVisible();
+      if (lastData) { setEmpty(false); render(lastData); }
+      else load(false);
+    });
+    el('st-export-annual')?.addEventListener('click', () => exportAnnualHtml(lastAnnual));
+
     rangeDrop.onChange = () => {
       syncCustomVisible();
-      // 切到自定义时会自动填好「最近 1 个月」的起止日期，因此可以立即刷新
       load(false);
     };
     startPick.onChange = () => load(false);
     endPick.onChange = () => load(false);
 
-    if (rf) rf.addEventListener('click', () => load(true));
+    if (rf) rf.addEventListener('click', () => {
+      if (viewMode === 'annual') loadAnnual(true);
+      else load(true);
+    });
 
+    syncModeUI();
     syncCustomVisible();
-    await load(false);
+    if (viewMode === 'annual') await loadAnnual(false);
+    else await load(false);
   } catch (e) {
     if (gone()) return;
     if (body) body.innerHTML = '';
@@ -506,4 +1079,8 @@ async function init() {
   }
 }
 
-export { init };
+function destroy() {
+  unmountWrappedAnnual();
+}
+
+export { init, destroy };

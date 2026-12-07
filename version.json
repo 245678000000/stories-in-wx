@@ -1,14 +1,14 @@
 {
-  "version": "5.4.0",
-  "date": "2026-12-03 14:17:54",
-  "notes": "# v5.4.0 微信 4.2 适配与视频副本修复\n\n> 无破坏性变更，无需迁移。新增微信 4.2 的密钥提取适配（Windows / macOS）。\n\n## 微信 4.2 适配\n\n- **Windows**：配置掩码与布局漂移适配——配置 blob 上限 1KB→8KB、config 对象按候选偏移读取（0x88/0x80/0x90/0x78/0x98）、掩码求解改为逐 blob 递进（已知明文 crib / x'' 字面量 / ASCII 打分）、候选提取接受裸 hex 长串；全部失败时输出不含密钥的形态诊断（issue #49）\n- **macOS**：登录页诱饵 KDF 不再「首中即停」——收集全部 32 字节候选、逐个 PBKDF2(256000) + page-1 HMAC 验真，断点窗口 30s→150s（issue #48 / PR #50）\n\n## 修复\n\n- 视频附件导出取副本与网页预览统一：合并多数据根、同 md5 取最大，避免半成品/残留顶掉完整文件（issue #51）\n\n## 文档\n\n- KNOWN_LIMITATIONS 补充「视频通常只有本地压缩版」的数据边界\n- docs/README 版本号漂移修正\n\n## 验证\n\n- 全量测试 902 通过 / 9 跳过（含 12 条新增回归）\n- macOS 4.2 真机 34/34（PR #50）\n\n## 贡献者\n\n- @autoxxx：macOS 微信 4.2 诱饵 KDF 定位与修复\n- @noobakong：聊天 zstd 解压并发崩溃修复\n- @ShunKun：朋友圈小黄脸表情渲染、实况视频按需解密",
+  "version": "5.5.0",
+  "date": "2026-12-07 07:57:03",
+  "notes": "- **电影级七幕年度报告**：全新重制「统计与年报 → 年度报告」，包含年度序章（滚动里程表 + 365 天拖动圈选热力图）、昼夜电台（动态天空/日月弧线/24h 山脉剪影）、敲字机械键盘 & 复古磁带留言机、WX AIR 关系航线登机牌、十二个月彩色胶带陪伴墙、宣纸双页《微信年度词典》& 3D 表情卡堆，以及终章 Bento 典藏海报，支持一键隐私打码、全屏影院与离线七幕 HTML 导出。\n- **全自动近实时无感同步**：后台轻量轮询 + 防抖定向增量解密，微信收到新消息自动更新界面。\n- **AI 助手全面升级**：支持 8 维人物长期记忆与隐私闸门、自动渲染 146 个官方高清微信小黄脸与快捷表情面板。\n- **八大实用增强**：全库跨会话全文搜索（支持群发言人筛选与群成员导出）、本地离线语音转文字（Apple Silicon MLX Whisper）、微信收藏浏览与多格式导出、纯只读防撤回留痕、沉浸式媒体灯箱与媒体墙、朋友圈按发布时间命名导出。\n- **原生 macOS 桌面壳源码**：提供 Apple Silicon 原生 Swift WebView 桌面壳打包脚本与高清图标。\n\n- 兼容 Python 3.10 无 tomllib 场景与 Windows 路径分隔符统一。\n- 兼容旧版解密 manifest 缓存结构，全量跨平台测试矩阵通过。",
   "assets": {
-    "windows": "https://github.com/ImUpXuu/SIWX/releases/download/v5.4.0/stories-in-wx-v5.4.0-windows-x64.exe",
-    "macos_dmg": "https://github.com/ImUpXuu/SIWX/releases/download/v5.4.0/stories-in-wx-v5.4.0-macos.dmg"
+    "windows": "https://github.com/245678000000/stories-in-wx/releases/download/v5.5.0/stories-in-wx-v5.5.0-windows-x64.exe",
+    "macos_dmg": "https://github.com/245678000000/stories-in-wx/releases/download/v5.5.0/stories-in-wx-v5.5.0-macos.dmg"
   },
-  "sha256": "https://github.com/ImUpXuu/SIWX/releases/download/v5.4.0/SHA256SUMS.txt",
+  "sha256": "https://github.com/245678000000/stories-in-wx/releases/download/v5.5.0/SHA256SUMS.txt",
   "update_scripts": {
-    "windows": "https://raw.gh.1s.fan/ImUpXuu/SIWX/main/scripts/update_win.bat",
-    "macos": "https://raw.gh.1s.fan/ImUpXuu/SIWX/main/scripts/update_mac.sh"
+    "windows": "https://raw.gh.1s.fan/245678000000/stories-in-wx/main/scripts/update_win.bat",
+    "macos": "https://raw.gh.1s.fan/245678000000/stories-in-wx/main/scripts/update_mac.sh"
   }
 }

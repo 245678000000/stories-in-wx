@@ -1,0 +1,1132 @@
+<div class="ai-shell" v-cloak>
+  <!-- 顶部全局栏：当前联系人上下文 + 引擎快切 + 一键导入配置入口 -->
+  <header class="ai-topbar">
+    <div class="ai-top-left">
+      <button type="button" class="ai-btn ai-btn-sm ai-side-btn"
+              :title="contactsHidden ? '展开联系人列表' : '收起联系人列表'"
+              @click="toggleContactsSidebar">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="16" rx="2.5"/><path d="M9 4v16"/></svg>
+        <span>{{ contactsHidden ? '联系人' : '' }}</span>
+      </button>
+      <div class="ai-brand-pill">
+        <span class="ai-spark">✦</span>
+        <span>微信 AI 助手</span>
+      </div>
+      <div class="ai-ctx-brief" v-if="viewMode === 'self'">
+        <ai-ava :account="account" :username="account" :display="selfMeDisplay" :size="26"></ai-ava>
+        <strong class="ai-ctx-name">{{ selfMeDisplay }} · 我的总档案</strong>
+        <span class="ai-rel-tag" v-if="selfProfile">v{{ selfProfile.version }}</span>
+        <span class="ai-ctx-stat" v-if="selfOverview && selfOverview.live_stats">
+          {{ selfOverview.live_stats.years_span }} · 全库 {{ selfOverview.live_stats.total_messages.toLocaleString() }} 条消息 · {{ selfOverview.live_stats.dm_friends_count }} 位私聊好友
+        </span>
+      </div>
+      <div class="ai-ctx-brief" v-else-if="selected">
+        <ai-ava :account="account" :username="selected.username" :display="selected.display" :size="26"></ai-ava>
+        <strong class="ai-ctx-name">{{ selected.display }}</strong>
+        <span class="ai-rel-tag" v-if="profile && profile.relation" :title="profile.relation">{{ profile.relation }}</span>
+        <span class="ai-ctx-stat" v-if="previewLoading">正在读取记录…</span>
+        <span class="ai-ctx-stat" v-else-if="preview">
+          {{ preview.stats.total.toLocaleString() }} 条消息 · 活跃 {{ preview.stats.active_days }} 天
+          <template v-if="includeSns && !selected.is_group && preview.meta.sns_count"> · {{ preview.meta.sns_count }} 条朋友圈</template>
+        </span>
+      </div>
+      <div class="ai-ctx-brief muted" v-else>请选择左侧「我的总档案」或任意联系人</div>
+    </div>
+
+    <div class="ai-top-right">
+      <div class="ai-engine-switch">
+        <span class="ai-live-dot" :class="{ ok: !!activeEngineObj }"></span>
+        <select class="ai-select ai-select-engine" v-model="activeId" @change="onEngineChange" aria-label="切换 AI 引擎">
+          <option value="" disabled>尚未选择 AI 引擎</option>
+          <optgroup label="本机 Agent（自动检测）" v-if="availableClis.length">
+            <option v-for="c in availableClis" :key="c.id" :value="c.id">
+              {{ c.name }} · {{ c.badge }}
+            </option>
+          </optgroup>
+          <optgroup label="已导入 / 自定义 API" v-if="state.providers.length">
+            <option v-for="p in state.providers" :key="p.id" :value="p.id">
+              {{ p.name }}
+            </option>
+          </optgroup>
+        </select>
+
+        <select v-if="currentModels.length" class="ai-select ai-select-model"
+                v-model="activeModel" @change="onModelChange" aria-label="选择模型">
+          <option v-for="m in currentModels" :key="m" :value="m">{{ m }}</option>
+        </select>
+        <input v-else-if="activeEngineObj && activeEngineObj.kind === 'cli' && activeEngineObj.cli_type !== 'ollama'"
+               class="ai-model-input" v-model.trim="activeModel"
+               @blur="onModelChange" @keydown.enter="onModelChange"
+               placeholder="默认模型（可留空）" title="留空使用该本机 CLI 的默认模型">
+      </div>
+
+      <button type="button" class="ai-btn ai-btn-config" @click="openConfigModal('local')">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.6.85 1 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
+        <span>引擎与导入</span>
+      </button>
+    </div>
+  </header>
+
+  <!-- 主体双栏工作台 -->
+  <div class="ai-body" :class="{ 'side-hidden': contactsHidden }">
+    <!-- 左列：联系人与上下文控制 -->
+    <aside class="ai-sidebar" v-show="!contactsHidden">
+      <!-- 置顶专属入口：我的全量数字档案 -->
+      <div class="ai-self-entry-wrap">
+        <button type="button" class="ai-self-entry" :class="{ on: viewMode === 'self' }" @click="openSelfArchive">
+          <ai-ava :account="account" :username="account" :display="selfMeDisplay" :size="38"></ai-ava>
+          <div class="ai-self-entry-meta">
+            <div class="ai-self-entry-row1">
+              <strong>✦ 我的总档案</strong>
+              <span v-if="selfNewMsgCount > 0" class="ai-self-new-dot" :title="`距上次建档新增 ${selfNewMsgCount} 条消息`">
+                +{{ selfNewMsgCount > 999 ? '999+' : selfNewMsgCount }}
+              </span>
+              <span v-else-if="selfOverview && selfOverview.has_profile" class="ai-badge-profiled">
+                v{{ (selfOverview.profile && selfOverview.profile.version) || 1 }}
+              </span>
+            </div>
+            <div class="ai-self-entry-sub">
+              <template v-if="selfOverview && selfOverview.profile && selfOverview.profile.headline">
+                {{ selfOverview.profile.headline }}
+              </template>
+              <template v-else>全量聊天与朋友圈 · 我是谁 &amp; 我的朋友</template>
+            </div>
+          </div>
+        </button>
+      </div>
+
+      <div class="ai-side-head">
+        <div class="ai-search-wrap">
+          <svg class="ai-search-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="M20 20l-3.5-3.5"/></svg>
+          <input class="ai-search" v-model.trim="contactQuery" placeholder="搜索好友或群聊…">
+          <button v-if="contactQuery" type="button" class="ai-search-x" @click="contactQuery = ''">✕</button>
+        </div>
+        <div class="ai-filter-pills">
+          <button type="button" :class="{ on: contactFilter === 'all' }" @click="contactFilter = 'all'">全部</button>
+          <button type="button" :class="{ on: contactFilter === 'profiled' }" @click="contactFilter = 'profiled'">
+            已建档<span v-if="profilesList.length"> {{ profilesList.length }}</span>
+          </button>
+          <button type="button" :class="{ on: contactFilter === 'dm' }" @click="contactFilter = 'dm'">私聊</button>
+          <button type="button" :class="{ on: contactFilter === 'group' }" @click="contactFilter = 'group'">群聊</button>
+        </div>
+      </div>
+
+      <div class="ai-contact-list">
+        <div v-if="sessionsLoading" class="ai-side-empty">正在载入联系人…</div>
+        <div v-else-if="!filteredSessions.length" class="ai-side-empty">没有匹配的联系人</div>
+        <button v-for="s in filteredSessions" :key="s.username" type="button"
+                class="ai-contact-item" :class="{ on: viewMode === 'contact' && selected && selected.username === s.username }"
+                @click="selectContact(s)">
+          <ai-ava :account="account" :username="s.username" :display="s.display" :size="36"></ai-ava>
+          <div class="ai-contact-meta">
+            <div class="ai-contact-row1">
+              <span class="ai-contact-nm">{{ s.display }}</span>
+              <span v-if="profileMap[s.username]" class="ai-badge-profiled" title="已建立人物档案">✦ 档案</span>
+            </div>
+            <div class="ai-contact-sub">
+              <span v-if="profileMap[s.username] && profileMap[s.username].relation" class="ai-rel-mini">
+                {{ profileMap[s.username].relation }}
+              </span>
+              <span v-else>{{ s.is_group ? '群聊' : '私聊' }}<template v-if="s.preview"> · {{ s.preview }}</template></span>
+            </div>
+          </div>
+        </button>
+      </div>
+
+      <!-- 底部上下文范围配置 -->
+      <div class="ai-side-foot">
+        <div class="ai-scope-row">
+          <span class="ai-scope-label">分析时段</span>
+          <select class="ai-select ai-select-sm" v-model="rangeKey" @change="refreshPreview">
+            <option value="all">全部历史</option>
+            <option value="thisyear">今年以来</option>
+            <option value="365d">最近一年</option>
+            <option value="90d">最近 90 天</option>
+            <option value="30d">最近 30 天</option>
+          </select>
+        </div>
+        <label class="ai-toggle-row" v-if="!selected || !selected.is_group">
+          <input type="checkbox" v-model="includeSns" @change="refreshPreview">
+          <span>联动 TA 的朋友圈动态</span>
+        </label>
+      </div>
+    </aside>
+
+    <!-- 右列：主工作区 -->
+    <main class="ai-workspace">
+      <!-- ══ 专属视图：我的全量个人数字档案（杂志编辑风）══ -->
+      <div v-if="viewMode === 'self'" class="ai-self-view">
+        <!-- 顶部工具条 -->
+        <div class="ai-self-toolbar">
+          <div class="ai-self-tb-left">
+            <span class="ai-self-kicker">✦ PERSONAL DIGITAL ARCHIVE</span>
+            <select v-if="selfProfile && selfVersions.length" class="ai-select ai-select-sm"
+                    v-model="selfViewingVersionId" @change="switchSelfVersion" aria-label="切换历史快照">
+              <option value="">当前版本 (v{{ selfOverview && selfOverview.profile ? selfOverview.profile.version : selfProfile.version }})</option>
+              <option v-for="v in selfVersions" :key="v.id" :value="v.id">
+                历史快照 v{{ v.version }} · {{ formatDateTime(v.updated_at) }}
+              </option>
+            </select>
+          </div>
+
+          <div class="ai-self-tb-right" v-if="selfProfile && !selfGenerating">
+            <button v-if="!selfViewingVersionId" type="button"
+                    class="ai-btn ai-btn-sm" :class="{ 'ai-btn-primary': selfNewMsgCount > 0 }"
+                    @click="generateSelfProfile('incremental')">
+              ⚡ 增量更新<template v-if="selfNewMsgCount > 0"> (+{{ selfNewMsgCount > 999 ? '999+' : selfNewMsgCount }})</template>
+            </button>
+            <button type="button" class="ai-btn ai-btn-sm" @click="generateSelfProfile('full')">🔄 全量重建</button>
+            <button v-if="!selfViewingVersionId" type="button" class="ai-btn ai-btn-sm" @click="startSelfEdit">✏️ 微调</button>
+            <button type="button" class="ai-btn ai-btn-sm" @click="exportSelfFile('html')">📖 导出 HTML 传记</button>
+            <button type="button" class="ai-btn ai-btn-sm" @click="openMeMdModal">🤖 ME.md</button>
+          </div>
+        </div>
+
+        <div class="ai-self-scroll" ref="selfScroll">
+          <!-- 状态 1：正在全量/增量生成 -->
+          <div v-if="selfGenerating" class="ai-profile-gen">
+            <div class="ai-gen-head">
+              <span class="ai-dots"><i></i><i></i><i></i></span>
+              <strong>{{ selfGenMetaText || '正在汇总全库聊天、群聊与朋友圈，撰写你的个人数字档案…' }}</strong>
+              <button type="button" class="ai-btn ai-btn-danger ai-btn-sm" @click="stopStream">停止</button>
+            </div>
+            <pre class="ai-gen-preview">{{ selfStreamText || '第一层全库统计与三面镜子采样完成后，AI 将实时流式输出档案内容…' }}</pre>
+          </div>
+
+          <!-- 状态 2：尚未建档 · 高颜值封面引导 -->
+          <div v-else-if="!selfProfile" class="ai-self-empty">
+            <div class="ai-self-empty-card">
+              <div class="ai-self-eyebrow">PERSONAL DIGITAL ARCHIVE</div>
+              <ai-ava :account="account" :username="account" :display="selfMeDisplay" :size="72"></ai-ava>
+              <h2>为「{{ selfMeDisplay }}」建立全量个人数字档案</h2>
+              <p>基于你全库所有年份的私聊、活跃群聊与本人朋友圈，从「我是谁」「三面镜子」「我的朋友是谁」「成长轨迹」四个维度为你写一本写给自己看的个人数字传记，并支持日后一键增量更新与离线导出。</p>
+
+              <div class="ai-self-live-kpis" v-if="selfOverview && selfOverview.live_stats">
+                <div class="ai-mini-kpi">
+                  <b>{{ selfOverview.live_stats.years_span || '—' }}</b>
+                  <span>跨越 {{ selfOverview.live_stats.years_count }} 年</span>
+                </div>
+                <div class="ai-mini-kpi">
+                  <b>{{ selfOverview.live_stats.total_messages.toLocaleString() }}</b>
+                  <span>全库消息总量</span>
+                </div>
+                <div class="ai-mini-kpi">
+                  <b>{{ selfOverview.live_stats.dm_friends_count }} 位</b>
+                  <span>私聊互动联系人</span>
+                </div>
+                <div class="ai-mini-kpi">
+                  <b>{{ selfOverview.live_stats.night_owl_ratio }}%</b>
+                  <span>深夜活跃占比</span>
+                </div>
+              </div>
+
+              <div class="ai-self-features">
+                <span>🪞 私聊 / 群聊 / 朋友圈三面镜子</span>
+                <span>🕸️ 核心社交圈层图谱</span>
+                <span>⚡ 日后一键增量更新</span>
+                <span>📖 导出独立 HTML &amp; ME.md</span>
+              </div>
+
+              <button type="button" class="ai-btn ai-btn-primary ai-btn-lg" @click="generateSelfProfile('full')">
+                ✦ 扫描全库，生成我的数字档案
+              </button>
+            </div>
+          </div>
+
+          <!-- 状态 3：手动微调表单 -->
+          <div v-else-if="selfEditing" class="ai-profile-edit">
+            <div class="ai-profile-edit-head">
+              <h3>微调我的个人数字档案</h3>
+              <div class="ai-row-gap">
+                <button type="button" class="ai-btn" @click="selfEditing = false">取消</button>
+                <button type="button" class="ai-btn ai-btn-primary" @click="saveSelfEdit">保存修改</button>
+              </div>
+            </div>
+            <div class="ai-form-grid">
+              <label class="full"><span>杂志封面总评（一句话标题）</span><input v-model="selfEditForm.headline"></label>
+              <label class="full"><span>人格底色标签（顿号或逗号分隔）</span><input v-model="selfEditForm.archetypesText"></label>
+              <label class="full"><span>个人全景写照</span><textarea rows="3" v-model="selfEditForm.bio"></textarea></label>
+              <label class="full"><span>私聊里的我</span><textarea rows="2" v-model="selfEditForm.private_chat"></textarea></label>
+              <label class="full"><span>群聊里的我</span><textarea rows="2" v-model="selfEditForm.group_chat"></textarea></label>
+              <label class="full"><span>朋友圈里的我</span><textarea rows="2" v-model="selfEditForm.moments"></textarea></label>
+              <label class="full"><span>近期新变化与动向</span><textarea rows="2" v-model="selfEditForm.recent_changes"></textarea></label>
+              <label class="full"><span>给未来 AI 看的个人说明书（ME.md 核心正文）</span><textarea rows="5" v-model="selfEditForm.me_md_prompt"></textarea></label>
+            </div>
+          </div>
+
+          <!-- 状态 4：杂志编辑风个人数字传记完整展示 -->
+          <div v-else class="ai-self-magazine">
+            <!-- 历史快照横幅提示 -->
+            <div v-if="selfViewingVersionId" class="ai-self-snap-banner">
+              <span>🕒 正在查看历史快照 v{{ selfProfile.version }}（记录于 {{ formatDateTime(selfProfile.updated_at) }}）</span>
+              <button type="button" class="ai-mini-act" @click="selfViewingVersionId = ''; switchSelfVersion()">回到最新版</button>
+            </div>
+
+            <!-- 1. 封面 Hero 卡 -->
+            <section class="ai-mag-hero">
+              <div class="ai-mag-hero-top">
+                <ai-ava :account="account" :username="account" :display="selfProfile.me_display" :size="68"></ai-ava>
+                <div class="ai-mag-hero-title">
+                  <div class="ai-mag-meta-row">
+                    <span class="ai-rel-pill">v{{ selfProfile.version }} · {{ selfProfile.mode === 'incremental' ? '增量演进版' : '全量精炼版' }}</span>
+                    <span class="ai-time-pill">更新于 {{ formatDateTime(selfProfile.updated_at) }}</span>
+                  </div>
+                  <h2>{{ selfProfile.me_display }} 的个人数字档案</h2>
+                  <p class="ai-mag-headline" v-if="selfProfile.headline">“{{ selfProfile.headline }}”</p>
+                </div>
+              </div>
+
+              <div class="ai-tags" v-if="selfProfile.archetypes && selfProfile.archetypes.length" style="margin-top:12px">
+                <span v-for="t in selfProfile.archetypes" :key="t" class="ai-tag accent">{{ t }}</span>
+              </div>
+              <p class="ai-mag-bio" v-if="selfProfile.bio">{{ selfProfile.bio }}</p>
+
+              <div class="ai-mag-kpis" v-if="selfProfile.stats_snapshot">
+                <div class="ai-mag-kpi">
+                  <b>{{ selfProfile.stats_snapshot.years_span || '—' }}</b>
+                  <span>跨越 {{ selfProfile.stats_snapshot.years_count || 0 }} 个年份 · 活跃 {{ selfProfile.stats_snapshot.active_days || 0 }} 天</span>
+                </div>
+                <div class="ai-mag-kpi">
+                  <b>{{ Number(selfProfile.stats_snapshot.total_messages || 0).toLocaleString() }}</b>
+                  <span>全库微信消息总量</span>
+                </div>
+                <div class="ai-mag-kpi">
+                  <b>{{ selfProfile.stats_snapshot.dm_friends_count || 0 }} 位</b>
+                  <span>私聊互动好友圈</span>
+                </div>
+                <div class="ai-mag-kpi">
+                  <b>{{ selfProfile.stats_snapshot.my_sns_count || 0 }} 条</b>
+                  <span>本人朋友圈 · 深夜占比 {{ selfProfile.stats_snapshot.night_owl_ratio || 0 }}%</span>
+                </div>
+              </div>
+            </section>
+
+            <!-- 近期新变化强调卡 -->
+            <section v-if="selfProfile.recent_changes" class="ai-mag-card accent-soft">
+              <div class="ai-mag-card-h">🌱 近期新变化与动向</div>
+              <p class="ai-mag-prose">{{ selfProfile.recent_changes }}</p>
+            </section>
+
+            <!-- 2. 我是谁：三面镜子 -->
+            <section class="ai-mag-card" v-if="selfProfile.three_mirrors">
+              <div class="ai-mag-card-h">🪞 三面镜子 · 不同场域里的我</div>
+              <div class="ai-mirrors-grid">
+                <div class="ai-mirror-box">
+                  <div class="ai-mirror-h">💬 私聊里的我</div>
+                  <p>{{ selfProfile.three_mirrors.private_chat || '—' }}</p>
+                </div>
+                <div class="ai-mirror-box">
+                  <div class="ai-mirror-h">👥 群聊里的我</div>
+                  <p>{{ selfProfile.three_mirrors.group_chat || '—' }}</p>
+                </div>
+                <div class="ai-mirror-box">
+                  <div class="ai-mirror-h">📸 朋友圈里的我</div>
+                  <p>{{ selfProfile.three_mirrors.moments || '—' }}</p>
+                </div>
+              </div>
+            </section>
+
+            <!-- 3. 性格内核 & 语言指纹 -->
+            <section class="ai-mag-card" v-if="selfProfile.personality">
+              <div class="ai-mag-card-h">🧠 性格内核与语言指纹</div>
+              <p class="ai-mag-prose" v-if="selfProfile.personality.core_traits" style="margin-bottom:14px">
+                {{ selfProfile.personality.core_traits }}
+              </p>
+              <div class="ai-profile-grid">
+                <div class="ai-mag-subbox" v-if="(selfProfile.personality.strengths || []).length">
+                  <h4>✨ 核心优势</h4>
+                  <ul class="ai-mem-list"><li v-for="(x, i) in selfProfile.personality.strengths" :key="i">{{ x }}</li></ul>
+                </div>
+                <div class="ai-mag-subbox" v-if="(selfProfile.personality.blind_spots || []).length">
+                  <h4>🔍 值得留意的软肋</h4>
+                  <ul class="ai-mem-list"><li v-for="(x, i) in selfProfile.personality.blind_spots" :key="i">{{ x }}</li></ul>
+                </div>
+                <div class="ai-mag-subbox">
+                  <h4>🌊 情绪与思考方式</h4>
+                  <p v-if="selfProfile.personality.emotional_pattern">{{ selfProfile.personality.emotional_pattern }}</p>
+                  <p v-if="selfProfile.personality.decision_style" style="margin-top:6px;color:var(--muted)">{{ selfProfile.personality.decision_style }}</p>
+                </div>
+                <div class="ai-mag-subbox" v-if="selfProfile.language_fingerprint">
+                  <h4>🗣️ 语言指纹与生物钟</h4>
+                  <p v-if="selfProfile.language_fingerprint.style_summary">{{ selfProfile.language_fingerprint.style_summary }}</p>
+                  <p v-if="selfProfile.language_fingerprint.rhythm" style="margin-top:6px;color:var(--muted)">{{ selfProfile.language_fingerprint.rhythm }}</p>
+                  <div class="ai-tags" style="margin-top:8px">
+                    <span v-for="t in (selfProfile.language_fingerprint.catchphrases || [])" :key="'cp-'+t" class="ai-tag" v-html="renderWxText(t)"></span>
+                    <span v-for="t in (selfProfile.language_fingerprint.top_emojis || [])" :key="'em-'+t" class="ai-tag accent" v-html="renderWxText(t)"></span>
+                  </div>
+                </div>
+              </div>
+            </section>
+
+            <!-- 4. 我的朋友是谁：核心社交图谱（点击好友可直达 TA 的档案） -->
+            <section class="ai-mag-card" v-if="selfProfile.social_circle">
+              <div class="ai-mag-card-h">
+                <span>🕸️ 我的朋友是谁 · 核心社交图谱</span>
+                <span class="ai-mag-hint">点击任意好友卡片可直达 TA 的聊天分析</span>
+              </div>
+              <p class="ai-mag-prose" v-if="selfProfile.social_circle.overview">{{ selfProfile.social_circle.overview }}</p>
+
+              <div v-for="(tier, ti) in (selfProfile.social_circle.circles || [])" :key="ti" class="ai-tier-sec">
+                <div class="ai-tier-head">
+                  <strong>{{ tier.tier }}</strong>
+                  <span v-if="tier.description">{{ tier.description }}</span>
+                </div>
+                <div class="ai-friend-grid">
+                  <button v-for="(p, pi) in (tier.people || [])" :key="pi" type="button"
+                          class="ai-friend-card" @click="jumpToFriend(p.username, p.display)">
+                    <ai-ava :account="account" :username="p.username" :display="p.display" :size="40"></ai-ava>
+                    <div class="ai-fc-body">
+                      <div class="ai-fc-top">
+                        <strong>{{ p.display }}</strong>
+                        <span v-if="p.tag" class="ai-fc-tag">{{ p.tag }}</span>
+                      </div>
+                      <div class="ai-fc-meta" v-if="p.years || p.total">
+                        <template v-if="p.years">{{ p.years }}</template>
+                        <template v-if="p.years && p.total"> · </template>
+                        <template v-if="p.total">{{ Number(p.total).toLocaleString() }} 条消息</template>
+                      </div>
+                      <p class="ai-fc-comment">{{ p.comment }}</p>
+                    </div>
+                  </button>
+                </div>
+              </div>
+
+              <div class="ai-profile-grid" style="margin-top:14px"
+                   v-if="(selfProfile.social_circle.warming_up || []).length || (selfProfile.social_circle.worth_reconnecting || []).length">
+                <div class="ai-mag-subbox" v-if="(selfProfile.social_circle.warming_up || []).length">
+                  <h4>🔥 近年明显升温的关系</h4>
+                  <ul class="ai-mem-list"><li v-for="(x, i) in selfProfile.social_circle.warming_up" :key="i">{{ x }}</li></ul>
+                </div>
+                <div class="ai-mag-subbox" v-if="(selfProfile.social_circle.worth_reconnecting || []).length">
+                  <h4>✉️ 值得偶尔问候的老友</h4>
+                  <ul class="ai-mem-list"><li v-for="(x, i) in selfProfile.social_circle.worth_reconnecting" :key="i">{{ x }}</li></ul>
+                </div>
+              </div>
+            </section>
+
+            <!-- 5. 我的时间线与兴趣演进 -->
+            <section class="ai-mag-card" v-if="(selfProfile.timeline || []).length || (selfProfile.interests_evolution || []).length">
+              <div class="ai-mag-card-h">🗓️ 成长时间线与兴趣图谱</div>
+              <div class="ai-tl-list" v-if="(selfProfile.timeline || []).length">
+                <div v-for="(t, i) in selfProfile.timeline" :key="i" class="ai-tl-item">
+                  <div class="ai-tl-dot"></div>
+                  <div class="ai-tl-content">
+                    <div class="ai-tl-head">
+                      <span class="ai-tl-period">{{ t.period }}</span>
+                      <strong>{{ t.theme }}</strong>
+                    </div>
+                    <p>{{ t.summary }}</p>
+                  </div>
+                </div>
+              </div>
+              <div class="ai-tags" v-if="(selfProfile.interests_evolution || []).length" style="margin-top:14px">
+                <span v-for="t in selfProfile.interests_evolution" :key="t" class="ai-tag accent">{{ t }}</span>
+              </div>
+            </section>
+
+            <!-- 6. 给未来 AI 看的个人说明书（ME.md） -->
+            <section class="ai-mag-card" v-if="selfProfile.me_md_prompt">
+              <div class="ai-mag-card-h">
+                <span>🤖 给未来 AI 看的个人说明书（ME.md）</span>
+                <div class="ai-row-gap">
+                  <button type="button" class="ai-mini-act" @click="copyMarkdown(selfProfile.me_md_prompt)">复制说明书</button>
+                  <button type="button" class="ai-mini-act" @click="openMeMdModal">查看完整 ME.md</button>
+                </div>
+              </div>
+              <div class="ai-skill-box">{{ selfProfile.me_md_prompt }}</div>
+            </section>
+
+            <!-- 7. 基于总档案的深度自我追问区 -->
+            <section class="ai-mag-card ai-self-qa-card">
+              <div class="ai-mag-card-h">
+                <span>💬 问问关于我自己的问题</span>
+                <button v-if="selfQaMessages.length" type="button" class="ai-btn-text" @click="selfQaMessages = []">清空追问</button>
+              </div>
+              <div class="ai-qa-chips">
+                <button v-for="q in selfQaPresets" :key="q" type="button" class="ai-tone-pill" @click="sendSelfQa(q)">{{ q }}</button>
+              </div>
+
+              <div v-if="selfQaMessages.length" class="ai-msg-list" style="margin:12px 0;max-width:none">
+                <div v-for="(m, idx) in selfQaMessages" :key="idx"
+                     class="ai-msg" :class="m.role === 'user' ? 'is-user' : 'is-ai'">
+                  <template v-if="m.role === 'user'">
+                    <div class="ai-bubble-user">{{ m.content }}</div>
+                    <ai-ava :account="account" :username="account" :display="selfMeDisplay" :size="32"></ai-ava>
+                  </template>
+                  <div v-else class="ai-card-ai">
+                    <div class="ai-card-meta">
+                      <span class="ai-card-tag">✦ {{ m.engine || activeEngineLabel }}<template v-if="m.model"> · {{ m.model }}</template></span>
+                      <span class="ai-spacer"></span>
+                      <button v-if="!m.streaming && m.content" type="button" class="ai-mini-act" @click="copyMarkdown(m.content)">复制</button>
+                    </div>
+                    <div v-if="m.error" class="ai-err-banner">{{ m.error }}</div>
+                    <div v-else-if="m.streaming && !m.content" class="ai-thinking">
+                      <span class="ai-dots"><i></i><i></i><i></i></span>
+                      <span>正在结合你的全量数字档案思考…</span>
+                    </div>
+                    <div v-else class="ai-md" v-html="renderMd(m.content)"></div>
+                  </div>
+                </div>
+              </div>
+
+              <div class="ai-qa-input-row">
+                <input class="ai-search" style="padding-left:12px;height:38px" v-model="selfQaInput"
+                       placeholder="继续追问关于你自己的事，例如：我跟哪些人聊天时最放松？"
+                       @keydown.enter.prevent="sendSelfQa()">
+                <button v-if="streaming" type="button" class="ai-btn ai-btn-danger" @click="stopStream">■ 停止</button>
+                <button v-else type="button" class="ai-btn ai-btn-primary" :disabled="!selfQaInput.trim()" @click="sendSelfQa()">提问</button>
+              </div>
+            </section>
+          </div>
+        </div>
+      </div>
+
+      <!-- 未选联系人空态 -->
+      <div v-else-if="!selected" class="ai-empty-hero">
+        <div class="ai-empty-orb">✦</div>
+        <h2>你的本地微信 AI 智囊</h2>
+        <p>从左侧选一位好友或群聊，即可深度分析聊天脉络、建立专属人物档案，或提炼对话风格 Skill 帮你高情商回复。</p>
+        <div class="ai-empty-actions">
+          <button type="button" class="ai-btn ai-btn-primary" @click="openConfigModal('import')"
+                  v-if="state.sources.modelbar || state.sources.cc_switch">
+            ⚡ 从 ModelBar / CC Switch 一键导入 API
+          </button>
+          <button type="button" class="ai-btn" @click="openConfigModal('local')">
+            查看已检测的 {{ availableClis.length }} 个本机 Agent
+          </button>
+        </div>
+      </div>
+
+      <!-- 已选联系人工作区 -->
+      <template v-else>
+        <!-- 模式切换栏 -->
+        <div class="ai-mode-bar">
+          <div class="ai-tabs" role="tablist">
+            <button type="button" class="ai-tab" :class="{ on: activeTab === 'analyze' }" @click="activeTab = 'analyze'">
+              <span>💬</span> 聊天分析
+            </button>
+            <button type="button" class="ai-tab" :class="{ on: activeTab === 'profile' }" @click="activeTab = 'profile'">
+              <span>🪪</span> 人物档案
+              <span v-if="profile" class="ai-tab-dot"></span>
+            </button>
+            <button type="button" class="ai-tab" :class="{ on: activeTab === 'style' }" @click="activeTab = 'style'">
+              <span>🎭</span> 风格回复 &amp; Skill
+            </button>
+          </div>
+
+          <div class="ai-mode-right">
+            <button v-if="activeTab === 'analyze' && analyzeMessages.length" type="button"
+                    class="ai-btn-text" @click="clearAnalyze">清空对话</button>
+            <button v-if="profile" type="button" class="ai-btn ai-btn-sm" @click="openSkillDrawer">
+              导出 SKILL.md
+            </button>
+          </div>
+        </div>
+
+        <!-- ══ TAB 1：聊天深度分析 ══ -->
+        <section v-show="activeTab === 'analyze'" class="ai-pane ai-chat-pane">
+          <div class="ai-stream-area" ref="analyzeScroll">
+            <!-- 快捷引导卡 -->
+            <div v-if="!analyzeMessages.length" class="ai-welcome-box">
+              <div class="ai-welcome-head">
+                <ai-ava :account="account" :username="selected.username" :display="selected.display" :size="48"></ai-ava>
+                <div>
+                  <h3>分析与「{{ selected.display }}」的聊天</h3>
+                  <p v-if="preview">
+                    已就绪 {{ preview.stats.total.toLocaleString() }} 条消息（{{ preview.stats.first_date || '早期' }} ~ {{ preview.stats.last_date || '至今' }}），
+                    我方占比 {{ preview.stats.me_ratio }}%，最常在 {{ preview.stats.peak_hours || '全天' }} 交流
+                  </p>
+                </div>
+              </div>
+              <div class="ai-preset-grid">
+                <button v-for="q in analyzePresets" :key="q.title" type="button"
+                        class="ai-preset-card" @click="sendAnalyze(q.prompt)">
+                  <div class="ai-preset-ico">{{ q.icon }}</div>
+                  <div class="ai-preset-title">{{ q.title }}</div>
+                  <div class="ai-preset-desc">{{ q.desc }}</div>
+                </button>
+              </div>
+            </div>
+
+            <!-- 对话消息流 -->
+            <div v-else class="ai-msg-list">
+              <div v-for="(m, idx) in analyzeMessages" :key="idx"
+                   class="ai-msg" :class="m.role === 'user' ? 'is-user' : 'is-ai'">
+                <template v-if="m.role === 'user'">
+                  <div class="ai-bubble-user">{{ m.content }}</div>
+                  <ai-ava :account="account" :username="account" :display="selfMeDisplay" :size="32"></ai-ava>
+                </template>
+                <div v-else class="ai-card-ai">
+                  <div class="ai-card-meta">
+                    <span class="ai-card-tag">✦ {{ m.engine || activeEngineLabel }}<template v-if="m.model"> · {{ m.model }}</template></span>
+                    <span class="ai-card-scope" v-if="m.metaText">{{ m.metaText }}</span>
+                    <span class="ai-spacer"></span>
+                    <button v-if="!m.streaming && m.content" type="button" class="ai-mini-act"
+                            @click="copyMarkdown(m.content)">复制</button>
+                  </div>
+                  <div v-if="m.error" class="ai-err-banner">{{ m.error }}</div>
+                  <div v-else-if="m.streaming && !m.content" class="ai-thinking">
+                    <span class="ai-dots"><i></i><i></i><i></i></span>
+                    <span>正在读取聊天语境并思考中…</span>
+                  </div>
+                  <div v-else class="ai-md" v-html="renderMd(m.content)"></div>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <div class="ai-composer">
+            <textarea class="ai-input" v-model="analyzeInput" rows="2"
+                      :placeholder="`向 AI 提问关于「${selected.display}」的一切，例如：帮我分析下我俩聊天的内容…（Enter 发送，Shift+Enter 换行）`"
+                      @keydown.enter.exact.prevent="sendAnalyze()"></textarea>
+            <div class="ai-composer-actions">
+              <span class="ai-composer-hint">上下文按需本地提取 · 不会上传其他联系人</span>
+              <button v-if="streaming" type="button" class="ai-btn ai-btn-danger" @click="stopStream">■ 停止生成</button>
+              <button v-else type="button" class="ai-btn ai-btn-primary"
+                      :disabled="!analyzeInput.trim()" @click="sendAnalyze()">发送分析</button>
+            </div>
+          </div>
+        </section>
+
+        <!-- ══ TAB 2：人物档案 ══ -->
+        <section v-show="activeTab === 'profile'" class="ai-pane ai-profile-pane">
+          <!-- 正在生成进度视图 -->
+          <div v-if="profileGenerating" class="ai-profile-gen">
+            <div class="ai-gen-head">
+              <span class="ai-dots"><i></i><i></i><i></i></span>
+              <strong>正在为「{{ selected.display }}」提炼人物档案与对话风格 Skill…</strong>
+              <button type="button" class="ai-btn ai-btn-danger ai-btn-sm" @click="stopStream">停止</button>
+            </div>
+            <pre class="ai-gen-preview">{{ profileStreamText || '正在分析全量消息统计、历史切片与朋友圈特征…' }}</pre>
+          </div>
+
+          <!-- 未建档空态 -->
+          <div v-else-if="!profile" class="ai-profile-empty">
+            <div class="ai-profile-empty-card">
+              <ai-ava :account="account" :username="selected.username" :display="selected.display" :size="60"></ai-ava>
+              <h3>尚未为「{{ selected.display }}」建立人物档案</h3>
+              <p>AI 会综合你们的聊天记录{{ !selected.is_group && includeSns ? '与 TA 的朋友圈' : '' }}，提炼关系定位、说话风格、口头禅、共同兴趣、重要回忆，并生成一套可直接用于「风格回复」的专属 Skill。</p>
+              <button type="button" class="ai-btn ai-btn-primary ai-btn-lg" @click="generateProfile">
+                ✦ 一键生成人物档案 &amp; 风格 Skill
+              </button>
+            </div>
+          </div>
+
+          <!-- 编辑模式 -->
+          <div v-else-if="profileEditing" class="ai-profile-edit">
+            <div class="ai-profile-edit-head">
+              <h3>编辑「{{ selected.display }}」的人物档案</h3>
+              <div class="ai-row-gap">
+                <button type="button" class="ai-btn" @click="profileEditing = false">取消</button>
+                <button type="button" class="ai-btn ai-btn-primary" @click="saveProfileEdit">保存修改</button>
+              </div>
+            </div>
+            <div class="ai-form-grid">
+              <label><span>关系定位</span><input v-model="editForm.relation" placeholder="例如：大学好友 / 亲密伙伴 / 同事"></label>
+              <label><span>互称习惯</span><input v-model="editForm.nicknames" placeholder="平时怎么互相称呼"></label>
+              <label><span>身份与住处</span><input v-model="editForm.identity_home" placeholder="职业/学校/常住城市"></label>
+              <label><span>家人与亲友</span><input v-model="editForm.family_friends" placeholder="提到的家人或共同熟人"></label>
+              <label class="full"><span>人物总览</span><textarea rows="2" v-model="editForm.summary"></textarea></label>
+              <label class="full"><span>TA 的说话风格</span><textarea rows="2" v-model="editForm.speaking_style"></textarea></label>
+              <label class="full"><span>我和 TA 聊天时的语气习惯</span><textarea rows="2" v-model="editForm.my_style_with_them"></textarea></label>
+              <label class="full"><span>我们怎么相处（分寸、节奏与默契）</span><textarea rows="2" v-model="editForm.how_we_get_along"></textarea></label>
+              <label><span>口头禅 / 高频词（逗号分隔）</span><input v-model="editForm.catchphrasesText"></label>
+              <label><span>兴趣与喜欢（逗号分隔）</span><input v-model="editForm.interestsText"></label>
+              <label class="full"><span>讨厌与雷区（逗号分隔）</span><input v-model="editForm.dislikesText" placeholder="例如：不喜欢被催、反感画大饼"></label>
+              <label><span>身体与近期状态</span><input v-model="editForm.health_recent"></label>
+              <label><span>活跃作息</span><input v-model="editForm.active_hours"></label>
+              <label class="full"><span>沟通偏好与建议</span><input v-model="editForm.communication_tips"></label>
+              <label class="full"><span>重要记忆与事件（每行一条）</span><textarea rows="3" v-model="editForm.memoriesText"></textarea></label>
+              <label class="full"><span>对话风格 Skill 执行指令（直接驱动风格回复与模拟对话）</span><textarea rows="5" v-model="editForm.skill_prompt"></textarea></label>
+            </div>
+          </div>
+
+          <!-- 精美档案展示视图 -->
+          <div v-else class="ai-profile-view">
+            <div class="ai-profile-hero">
+              <ai-ava :account="account" :username="selected.username" :display="selected.display" :size="58"></ai-ava>
+              <div class="ai-profile-hero-main">
+                <div class="ai-profile-title-row">
+                  <h3>{{ profile.display || selected.display }}</h3>
+                  <span class="ai-rel-pill" v-if="profile.relation">{{ profile.relation }}</span>
+                  <span class="ai-time-pill">更新于 {{ formatDateTime(profile.updated_at) }}</span>
+                </div>
+                <p class="ai-profile-summary">{{ profile.summary || '暂无总览，可点击右上角重新提炼或编辑。' }}</p>
+              </div>
+              <div class="ai-profile-hero-ops">
+                <button type="button" class="ai-btn ai-btn-sm" :class="{ 'ai-btn-accent-soft': profile.allow_ai_ref !== false }"
+                        title="控制是否允许 AI 助手与外部 MCP 引用这份人物档案"
+                        @click="toggleAllowAiRef">
+                  {{ profile.allow_ai_ref !== false ? '🔓 AI 引用：开启' : '🔒 AI 引用：已关闭' }}
+                </button>
+                <button type="button" class="ai-btn ai-btn-primary ai-btn-sm" @click="activeTab = 'style'">用此风格回复 →</button>
+                <button type="button" class="ai-btn ai-btn-sm" @click="startProfileEdit">编辑</button>
+                <button type="button" class="ai-btn ai-btn-sm" @click="generateProfile">重新提炼</button>
+                <button type="button" class="ai-btn-text danger" @click="deleteProfile">删除</button>
+              </div>
+            </div>
+
+            <div class="ai-profile-grid">
+              <div class="ai-pcard" v-if="profile.identity_home || profile.family_friends || profile.health_recent">
+                <div class="ai-pcard-h">🏠 身份住处 · 亲友 · 近况</div>
+                <div class="ai-kv" v-if="profile.identity_home"><b>身份住处</b><span>{{ profile.identity_home }}</span></div>
+                <div class="ai-kv" v-if="profile.family_friends"><b>家人亲友</b><span>{{ profile.family_friends }}</span></div>
+                <div class="ai-kv" v-if="profile.health_recent"><b>身体近况</b><span>{{ profile.health_recent }}</span></div>
+              </div>
+
+              <div class="ai-pcard">
+                <div class="ai-pcard-h">🗣️ 说话方式 &amp; 我们怎么相处</div>
+                <div class="ai-kv" v-if="profile.nicknames"><b>称呼习惯</b><span>{{ profile.nicknames }}</span></div>
+                <div class="ai-kv" v-if="profile.speaking_style"><b>TA 的风格</b><span>{{ profile.speaking_style }}</span></div>
+                <div class="ai-kv" v-if="profile.my_style_with_them"><b>我的语气</b><span>{{ profile.my_style_with_them }}</span></div>
+                <div class="ai-kv" v-if="profile.how_we_get_along"><b>相处之道</b><span>{{ profile.how_we_get_along }}</span></div>
+                <div class="ai-kv" v-if="profile.active_hours"><b>活跃规律</b><span>{{ profile.active_hours }}</span></div>
+              </div>
+
+              <div class="ai-pcard">
+                <div class="ai-pcard-h">🏷️ 喜好 · 讨厌与雷区 · 口头禅</div>
+                <div class="ai-tag-group" v-if="profile.interests && profile.interests.length">
+                  <div class="ai-tag-sub">兴趣与喜欢</div>
+                  <div class="ai-tags"><span v-for="t in profile.interests" :key="t" class="ai-tag accent" v-html="renderWxText(t)"></span></div>
+                </div>
+                <div class="ai-tag-group" v-if="profile.dislikes_taboos && profile.dislikes_taboos.length">
+                  <div class="ai-tag-sub">⚠️ 讨厌与雷区（沟通务必避开）</div>
+                  <div class="ai-tags"><span v-for="t in profile.dislikes_taboos" :key="t" class="ai-tag danger">{{ t }}</span></div>
+                </div>
+                <div class="ai-tag-group" v-if="profile.catchphrases && profile.catchphrases.length">
+                  <div class="ai-tag-sub">高频表达 / 口头禅</div>
+                  <div class="ai-tags"><span v-for="t in profile.catchphrases" :key="t" class="ai-tag" v-html="renderWxText(t)"></span></div>
+                </div>
+                <div class="ai-kv" v-if="profile.communication_tips" style="margin-top:8px">
+                  <b>沟通建议</b><span>{{ profile.communication_tips }}</span>
+                </div>
+              </div>
+
+              <div class="ai-pcard" v-if="profile.plans_concerns && profile.plans_concerns.length">
+                <div class="ai-pcard-h">🎯 在意与打算（带原话出处）</div>
+                <div class="ai-quote-mem-list">
+                  <div v-for="(pc, i) in profile.plans_concerns" :key="i" class="ai-quote-mem-item">
+                    <div class="ai-qm-top">
+                      <span v-if="pc.month" class="ai-qm-month">{{ pc.month }}</span>
+                      <span>{{ pc.text }}</span>
+                    </div>
+                    <div v-if="pc.quote" class="ai-qm-quote">
+                      <span>“<span v-html="renderWxText(pc.quote)"></span>”</span>
+                      <button type="button" class="ai-mini-act" @click="jumpQuoteToChat(pc.quote)">🔍 查原话</button>
+                    </div>
+                  </div>
+                </div>
+              </div>
+
+              <div class="ai-pcard full" v-if="profile.private_notes && profile.private_notes.length">
+                <div class="ai-pcard-h">
+                  <span>🔒 隐私记忆闸门（只给我看 / 待确认）</span>
+                  <span class="ai-time-pill">默认不喂给 AI 与外部 MCP，仅你授权「允许 AI」后才启用</span>
+                </div>
+                <div class="ai-quote-mem-list">
+                  <div v-for="(pn, i) in profile.private_notes" :key="pn.id || i" class="ai-priv-row" :class="'st-' + (pn.status || 'pending')">
+                    <div class="ai-priv-main">
+                      <div class="ai-qm-top">
+                        <span class="ai-qm-month">{{ pn.category || '私密' }}</span>
+                        <span class="ai-priv-badge">{{ pn.status === 'shared' ? '已允许 AI 引用' : (pn.status === 'private' ? '仅我看' : '待确认') }}</span>
+                        <span v-if="pn.month" class="ai-time-pill">{{ pn.month }}</span>
+                      </div>
+                      <div class="ai-priv-txt">{{ pn.text }}</div>
+                      <div v-if="pn.quote" class="ai-qm-quote">
+                        <span>原话：“<span v-html="renderWxText(pn.quote)"></span>”</span>
+                        <button type="button" class="ai-mini-act" @click="jumpQuoteToChat(pn.quote)">🔍 查原话</button>
+                      </div>
+                    </div>
+                    <div class="ai-priv-ops">
+                      <button type="button" class="ai-mini-act" v-if="pn.status !== 'shared'" @click="setPrivateNoteStatus(i, 'shared')">✓ 允许 AI</button>
+                      <button type="button" class="ai-mini-act" v-if="pn.status !== 'private'" @click="setPrivateNoteStatus(i, 'private')">🔒 只给我看</button>
+                      <button type="button" class="ai-btn-text danger" @click="removePrivateNote(i)">删</button>
+                    </div>
+                  </div>
+                </div>
+              </div>
+
+              <div class="ai-pcard" v-if="profile.key_memories && profile.key_memories.length">
+                <div class="ai-pcard-h">📌 重要记忆与事件</div>
+                <ul class="ai-mem-list">
+                  <li v-for="(mem, i) in profile.key_memories" :key="i">{{ mem }}</li>
+                </ul>
+              </div>
+
+              <div class="ai-pcard ai-pcard-skill" :class="{ full: !(profile.key_memories && profile.key_memories.length) }">
+                <div class="ai-pcard-h">
+                  <span>✨ 对话风格 Skill 规则</span>
+                  <button type="button" class="ai-mini-act" @click="openSkillDrawer">查看 / 导出 SKILL.md</button>
+                </div>
+                <div class="ai-skill-box">{{ profile.skill_prompt || '尚未生成 Skill 指令' }}</div>
+              </div>
+            </div>
+          </div>
+        </section>
+
+        <!-- ══ TAB 3：风格回复 & 模拟对话 ══ -->
+        <section v-show="activeTab === 'style'" class="ai-pane ai-chat-pane">
+          <div class="ai-style-bar">
+            <div class="ai-seg">
+              <button type="button" :class="{ on: styleMode === 'draft_reply' }" @click="styleMode = 'draft_reply'">
+                ✍️ 帮我拟回复（贴合我的风格）
+              </button>
+              <button type="button" :class="{ on: styleMode === 'roleplay' }" @click="styleMode = 'roleplay'">
+                💬 模仿 TA 跟我对话
+              </button>
+            </div>
+
+            <div v-if="styleMode === 'draft_reply'" class="ai-tone-row">
+              <span class="ai-tone-label">语气：</span>
+              <button v-for="t in toneOptions" :key="t.key" type="button"
+                      class="ai-tone-pill" :class="{ on: styleTone === t.key }"
+                      @click="styleTone = t.key">{{ t.label }}</button>
+            </div>
+            <div v-else class="ai-tone-row">
+              <button v-if="roleplayMessages.length" type="button" class="ai-btn-text" @click="roleplayMessages = []">重置对话</button>
+            </div>
+          </div>
+
+          <div class="ai-skill-banner" :class="{ ready: !!profile }">
+            <template v-if="profile">
+              <span>✦ 已加载「{{ profile.display }}」的人物档案与真实聊天范例（{{ Math.max((profile.few_shot_pairs || []).length, (preview && preview.few_shot_count) || 0) }} 组）</span>
+              <button type="button" class="ai-mini-act" @click="startProfileEdit(); activeTab = 'profile'">调整规则</button>
+            </template>
+            <template v-else>
+              <span>当前将直接参考你们的近期聊天范例进行风格模仿；先建立人物档案效果更精准</span>
+              <button type="button" class="ai-mini-act" @click="activeTab = 'profile'; generateProfile()">一键建档 →</button>
+            </template>
+          </div>
+
+          <!-- 子模式 A：帮我拟回复 -->
+          <div v-if="styleMode === 'draft_reply'" class="ai-stream-area" ref="draftScroll">
+            <div v-if="!draftHistory.length" class="ai-style-empty">
+              <div class="ai-style-empty-ico">✍️</div>
+              <h4>把「{{ selected.display }}」刚发来的消息贴在下方</h4>
+              <p>AI 会学习你平时和 TA 的真实说话节奏与熟络分寸，给出 3 条自然、零 AI 味的回复候选。</p>
+            </div>
+            <div v-else class="ai-msg-list">
+              <div v-for="(item, idx) in draftHistory" :key="idx" class="ai-draft-block">
+                <div class="ai-incoming-quote">
+                  <span class="ai-quote-who">{{ selected.display }} 发来：</span>
+                  <span v-html="renderWxText(item.incoming)"></span>
+                </div>
+                <div class="ai-card-ai">
+                  <div class="ai-card-meta">
+                    <span class="ai-card-tag">✍️ 回复建议 · {{ item.toneLabel }}</span>
+                    <span class="ai-spacer"></span>
+                    <button v-if="!item.streaming && item.reply" type="button" class="ai-mini-act"
+                            @click="copyMarkdown(item.reply)">复制全部</button>
+                  </div>
+                  <div v-if="item.error" class="ai-err-banner">{{ item.error }}</div>
+                  <div v-else-if="item.streaming && !item.reply" class="ai-thinking">
+                    <span class="ai-dots"><i></i><i></i><i></i></span>
+                    <span>正在对照历史语境草拟自然回复…</span>
+                  </div>
+                  <div v-else class="ai-md" v-html="renderMd(item.reply)"></div>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <!-- 子模式 B：模仿 TA 模拟微信对话 -->
+          <div v-else class="ai-stream-area ai-wx-sim" ref="roleplayScroll">
+            <div v-if="!roleplayMessages.length" class="ai-style-empty">
+              <ai-ava :account="account" :username="selected.username" :display="selected.display" :size="52"></ai-ava>
+              <h4>已准备好按「{{ selected.display }}」的风格陪你对话</h4>
+              <p>发一句平时会和 TA 说的话试试看，AI 会模仿 TA 的口癖、句长与节奏自然接话。</p>
+            </div>
+            <div v-else class="ai-sim-list">
+              <div v-for="(m, idx) in roleplayMessages" :key="idx"
+                   class="ai-sim-row" :class="m.role === 'user' ? 'me' : 'them'">
+                <ai-ava v-if="m.role !== 'user'" :account="account" :username="selected.username" :display="selected.display" :size="36"></ai-ava>
+                <div class="ai-sim-bubble" :class="{ err: !!m.error }">
+                  <template v-if="m.error">{{ m.error }}</template>
+                  <template v-else-if="m.streaming && !m.content">对方正在输入…</template>
+                  <span v-else class="ai-sim-text" v-html="renderWxText(m.content)"></span>
+                </div>
+                <ai-ava v-if="m.role === 'user'" :account="account" :username="account" :display="selfMeDisplay" :size="36"></ai-ava>
+              </div>
+            </div>
+          </div>
+
+          <div class="ai-composer">
+            <textarea ref="styleTextarea" class="ai-input" v-model="styleInput" rows="2"
+                      :placeholder="styleMode === 'draft_reply'
+                        ? `粘贴「${selected.display}」发来的消息，或补充你想表达的意思…（Enter 生成）`
+                        : `给模拟中的「${selected.display}」发一句微信…（Enter 发送）`"
+                      @keydown.enter.exact.prevent="sendStyle()"></textarea>
+            <div class="ai-composer-actions">
+              <div class="ai-face-wrap" v-if="wxFaceList.length">
+                <button type="button" class="ai-face-btn" :class="{ on: facePickerOpen }"
+                        title="插入微信官方小黄脸表情" aria-label="插入微信表情"
+                        @click.stop="toggleFacePicker">
+                  <img class="wx-face" :src="faceUrl('旺柴')" alt="[旺柴]">
+                  <span>表情</span>
+                </button>
+                <div class="ai-face-pop" v-if="facePickerOpen" @click.stop>
+                  <div class="ai-face-pop-head">
+                    <b>{{ facePickerAll ? `全部微信表情 (${wxFaceList.length})` : '常用微信小黄脸' }}</b>
+                    <button type="button" class="ai-btn-text" @click="facePickerAll = !facePickerAll">
+                      {{ facePickerAll ? '只看常用' : `展开全部 ${wxFaceList.length} 个` }}
+                    </button>
+                  </div>
+                  <div class="ai-face-grid">
+                    <button v-for="fn in pickerFaces" :key="fn" type="button"
+                            class="ai-face-cell" :title="`[${fn}]`"
+                            @click="insertFaceToStyle(fn)">
+                      <img :src="faceUrl(fn)" :alt="`[${fn}]`" loading="lazy">
+                    </button>
+                  </div>
+                </div>
+              </div>
+              <span class="ai-composer-hint">
+                {{ styleMode === 'draft_reply' ? '基于真实对话样本与档案风格生成' : '角色模拟仅供娱乐与预演沟通' }}
+              </span>
+              <button v-if="streaming" type="button" class="ai-btn ai-btn-danger" @click="stopStream">■ 停止</button>
+              <button v-else type="button" class="ai-btn ai-btn-primary"
+                      :disabled="!styleInput.trim()" @click="sendStyle()">
+                {{ styleMode === 'draft_reply' ? '生成回复建议' : '发送消息' }}
+              </button>
+            </div>
+          </div>
+        </section>
+      </template>
+    </main>
+  </div>
+
+  <!-- ══ 弹窗 1：引擎中心与一键导入（本机 Agent / ModelBar / CC Switch / 自定义 API）══ -->
+  <div class="ai-modal-mask" v-if="configModal.open" @click.self="configModal.open = false">
+    <div class="ai-modal" role="dialog" aria-modal="true" aria-label="AI 引擎与导入配置">
+      <div class="ai-modal-head">
+        <div>
+          <h3>AI 引擎中心</h3>
+          <p>直接调用本机 Agent CLI，或一键导入 ModelBar / CC Switch 中的 API 渠道</p>
+        </div>
+        <button type="button" class="ai-icon-x" @click="configModal.open = false" aria-label="关闭">✕</button>
+      </div>
+
+      <div class="ai-modal-tabs">
+        <button type="button" :class="{ on: configModal.tab === 'local' }" @click="configModal.tab = 'local'">
+          🖥️ 本机 Agent（{{ availableClis.length }}/{{ state.clis.length }}）
+        </button>
+        <button type="button" :class="{ on: configModal.tab === 'import' }" @click="switchConfigTab('import')">
+          ⚡ 一键导入（ModelBar / CC Switch）
+        </button>
+        <button type="button" :class="{ on: configModal.tab === 'api' }" @click="configModal.tab = 'api'">
+          🔑 已保存 / 自定义 API（{{ state.providers.length }}）
+        </button>
+      </div>
+
+      <div class="ai-modal-body">
+        <!-- 分栏 1：本机 Agent -->
+        <div v-if="configModal.tab === 'local'" class="ai-cfg-sec">
+          <div class="ai-sec-bar">
+            <span>自动扫描本机已安装的 CLI Agent，直接复用已有登录态，无需单独填 Key。</span>
+            <button type="button" class="ai-btn ai-btn-sm" @click="loadState(true)">↻ 重新探测</button>
+          </div>
+          <div class="ai-cli-grid">
+            <div v-for="c in state.clis" :key="c.id" class="ai-cli-card"
+                 :class="{ on: activeId === c.id, disabled: !c.available }">
+              <div class="ai-cli-head">
+                <div class="ai-cli-title">
+                  <strong>{{ c.name }}</strong>
+                  <span class="ai-chip" :class="c.available ? 'ok' : 'off'">
+                    {{ c.available ? '已安装' : '未检测到' }}
+                  </span>
+                </div>
+                <span v-if="activeId === c.id" class="ai-active-pill">当前使用</span>
+              </div>
+              <p class="ai-cli-desc">{{ c.description }}</p>
+              <div class="ai-cli-meta" v-if="c.available">
+                <span class="mono">{{ c.version || c.path }}</span>
+              </div>
+              <div class="ai-cli-ops" v-if="c.available">
+                <button type="button" class="ai-btn ai-btn-sm"
+                        :disabled="testingId === c.id" @click="testEngine(c.id, c.model)">
+                  {{ testingId === c.id ? '检测中…' : '检测' }}
+                </button>
+                <button type="button" class="ai-btn ai-btn-primary ai-btn-sm"
+                        v-if="activeId !== c.id" @click="activateEngine(c.id, c.model)">设为当前</button>
+              </div>
+              <div v-if="testResults[c.id]" class="ai-test-msg" :class="testResults[c.id].ok ? 'ok' : 'err'">
+                {{ testResults[c.id].detail }}
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <!-- 分栏 2：ModelBar / CC Switch 一键导入 -->
+        <div v-else-if="configModal.tab === 'import'" class="ai-cfg-sec">
+          <div class="ai-source-cards">
+            <button type="button" class="ai-src-card" :class="{ on: importSource === 'modelbar' }"
+                    @click="scanSource('modelbar')">
+              <div class="ai-src-row">
+                <strong>ModelBar</strong>
+                <span class="ai-chip" :class="state.sources.modelbar ? 'ok' : 'off'">
+                  {{ state.sources.modelbar ? '已检测到' : '未发现' }}
+                </span>
+              </div>
+              <span>扫描 ~/Library/Application Support/ModelBar 的端点与模型</span>
+            </button>
+            <button type="button" class="ai-src-card" :class="{ on: importSource === 'cc-switch' }"
+                    @click="scanSource('cc-switch')">
+              <div class="ai-src-row">
+                <strong>CC Switch</strong>
+                <span class="ai-chip" :class="state.sources.cc_switch ? 'ok' : 'off'">
+                  {{ state.sources.cc_switch ? '已检测到' : '未发现' }}
+                </span>
+              </div>
+              <span>扫描 ~/.cc-switch/cc-switch.db 中的 Claude / Codex / OpenCode 渠道</span>
+            </button>
+          </div>
+
+          <div v-if="importScanning" class="ai-side-empty">正在扫描本地配置…</div>
+          <div v-else-if="importScan && !importScan.items.length" class="ai-side-empty">
+            未在 {{ importScan.label }} 中发现包含有效密钥与接口地址的渠道。
+          </div>
+          <template v-else-if="importScan">
+            <div class="ai-import-toolbar">
+              <span>在 <b>{{ importScan.label }}</b> 中发现 <b>{{ importScan.items.length }}</b> 个可用渠道（密钥仅本地保存并脱敏展示）</span>
+              <div class="ai-row-gap">
+                <button type="button" class="ai-btn-text" @click="toggleAllImport">
+                  {{ importSelected.length === importScan.items.length ? '取消全选' : '全选' }}
+                </button>
+                <button type="button" class="ai-btn ai-btn-primary ai-btn-sm"
+                        :disabled="!importSelected.length || importing" @click="applyImport">
+                  {{ importing ? '导入中…' : `一键导入所选 (${importSelected.length})` }}
+                </button>
+              </div>
+            </div>
+            <div class="ai-import-list">
+              <label v-for="item in importScan.items" :key="item.source_ref" class="ai-import-row"
+                     :class="{ on: importSelected.includes(item.source_ref) }">
+                <input type="checkbox" :checked="importSelected.includes(item.source_ref)"
+                       @change="toggleImportRef(item.source_ref)">
+                <div class="ai-import-info">
+                  <div class="ai-import-top">
+                    <strong>{{ item.raw_name || item.name }}</strong>
+                    <span class="ai-proto-tag">{{ protoLabel(item.protocol) }}</span>
+                    <span v-if="item.is_current" class="ai-chip ok">当前激活</span>
+                    <span v-if="item.models_count" class="ai-dim-tag">{{ item.models_count }} 个模型</span>
+                  </div>
+                  <div class="ai-import-sub mono">
+                    {{ item.base_url }} · Key: {{ item.key_masked || '无' }}
+                    <template v-if="item.model"> · 默认: {{ item.model }}</template>
+                  </div>
+                </div>
+              </label>
+            </div>
+          </template>
+        </div>
+
+        <!-- 分栏 3：已保存 & 手动添加 API -->
+        <div v-else class="ai-cfg-sec">
+          <div class="ai-sec-bar">
+            <span>管理已导入或手动添加的 API 渠道，点击即可测试连通性或切换使用。</span>
+            <button type="button" class="ai-btn ai-btn-primary ai-btn-sm" @click="openNewManualForm">
+              ＋ 手动添加 API
+            </button>
+          </div>
+
+          <!-- 手动表单 -->
+          <div v-if="manualForm.open" class="ai-manual-box">
+            <div class="ai-manual-head">
+              <strong>{{ manualForm.id ? '编辑 API 渠道' : '新增自定义 API 渠道' }}</strong>
+              <button type="button" class="ai-btn-text" @click="manualForm.open = false">收起</button>
+            </div>
+            <div class="ai-form-grid">
+              <label><span>渠道名称</span><input v-model.trim="manualForm.name" placeholder="例如：DeepSeek / OpenAI / 中转站"></label>
+              <label>
+                <span>接口协议</span>
+                <select v-model="manualForm.protocol">
+                  <option value="openai-chat">OpenAI Chat Completions (/v1/chat/completions)</option>
+                  <option value="anthropic">Anthropic Messages (/v1/messages)</option>
+                  <option value="openai-responses">OpenAI Responses (/v1/responses)</option>
+                </select>
+              </label>
+              <label class="full"><span>Base URL</span><input v-model.trim="manualForm.base_url" placeholder="https://api.openai.com/v1"></label>
+              <label><span>API Key</span><input type="password" v-model.trim="manualForm.api_key" :placeholder="manualForm.id ? '留空则保留原密钥' : 'sk-...'"></label>
+              <label><span>默认模型</span><input v-model.trim="manualForm.model" placeholder="例如：gpt-4o / claude-sonnet-4-5 / deepseek-chat"></label>
+              <label class="full"><span>可选模型列表（可选，逗号或换行分隔）</span><input v-model="manualForm.modelsText" placeholder="留空仅使用默认模型"></label>
+            </div>
+            <div class="ai-manual-foot">
+              <button type="button" class="ai-btn ai-btn-primary ai-btn-sm" @click="saveManualProvider">保存渠道</button>
+            </div>
+          </div>
+
+          <div v-if="!state.providers.length" class="ai-side-empty">
+            还没有保存任何 API 渠道。你可以切到「一键导入」直接拉取 ModelBar / CC Switch，或点右上角手动添加。
+          </div>
+          <div v-else class="ai-prov-list">
+            <div v-for="p in state.providers" :key="p.id" class="ai-prov-card" :class="{ on: activeId === p.id }">
+              <div class="ai-prov-main">
+                <div class="ai-import-top">
+                  <strong>{{ p.name }}</strong>
+                  <span class="ai-proto-tag">{{ protoLabel(p.protocol) }}</span>
+                  <span v-if="activeId === p.id" class="ai-active-pill">当前使用</span>
+                </div>
+                <div class="ai-import-sub mono">
+                  {{ p.base_url }} · Key: {{ p.key_masked }}
+                  <template v-if="p.model"> · 模型: {{ p.model }}</template>
+                </div>
+                <div v-if="testResults[p.id]" class="ai-test-msg" :class="testResults[p.id].ok ? 'ok' : 'err'">
+                  {{ testResults[p.id].detail }}<template v-if="testResults[p.id].ms"> ({{ testResults[p.id].ms }}ms)</template>
+                </div>
+              </div>
+              <div class="ai-prov-ops">
+                <button type="button" class="ai-btn ai-btn-sm" :disabled="testingId === p.id"
+                        @click="testEngine(p.id, p.model)">{{ testingId === p.id ? '测速中…' : '测试' }}</button>
+                <button type="button" class="ai-btn ai-btn-primary ai-btn-sm"
+                        v-if="activeId !== p.id" @click="activateEngine(p.id, p.model)">使用</button>
+                <button type="button" class="ai-btn ai-btn-sm" @click="editManualProvider(p)">编辑</button>
+                <button type="button" class="ai-btn-text danger" @click="deleteProvider(p.id)">删除</button>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- ══ 弹窗 2：按需预览 / 复制 / 下载 SKILL.md ══ -->
+  <div class="ai-modal-mask" v-if="skillModalOpen" @click.self="skillModalOpen = false">
+    <div class="ai-modal ai-modal-sm" role="dialog" aria-modal="true" aria-label="导出对话风格 SKILL.md">
+      <div class="ai-modal-head">
+        <div>
+          <h3>导出「{{ selected && selected.display }}」的 SKILL.md</h3>
+          <p>按需复制或下载为标准 Skill 文件，可随时导入 Claude Code / Codex / Antigravity 使用</p>
+        </div>
+        <button type="button" class="ai-icon-x" @click="skillModalOpen = false" aria-label="关闭">✕</button>
+      </div>
+      <div class="ai-modal-body">
+        <pre class="ai-skill-pre">{{ skillMarkdown }}</pre>
+      </div>
+      <div class="ai-modal-foot">
+        <button type="button" class="ai-btn" @click="copyMarkdown(skillMarkdown)">复制全部内容</button>
+        <button type="button" class="ai-btn ai-btn-primary" @click="downloadSkillMd">下载 SKILL.md</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- ══ 弹窗 3：预览 / 复制 / 下载我的完整 ME.md ══ -->
+  <div class="ai-modal-mask" v-if="meMdModalOpen" @click.self="meMdModalOpen = false">
+    <div class="ai-modal ai-modal-sm" role="dialog" aria-modal="true" aria-label="我的个人数字档案 ME.md">
+      <div class="ai-modal-head">
+        <div>
+          <h3>{{ selfMeDisplay }} 的个人档案（ME.md）</h3>
+          <p>可直接复制给 Claude / Codex / ChatGPT / Antigravity 作为你的长期个人背景，或下载离线保存</p>
+        </div>
+        <button type="button" class="ai-icon-x" @click="meMdModalOpen = false" aria-label="关闭">✕</button>
+      </div>
+      <div class="ai-modal-body">
+        <pre class="ai-skill-pre">{{ selfMeMarkdown }}</pre>
+      </div>
+      <div class="ai-modal-foot">
+        <button type="button" class="ai-btn" @click="copyMarkdown(selfMeMarkdown)">复制完整 ME.md</button>
+        <button type="button" class="ai-btn" @click="exportSelfFile('md')">下载 ME.md</button>
+        <button type="button" class="ai-btn ai-btn-primary" @click="exportSelfFile('html')">下载精美 HTML 传记</button>
+      </div>
+    </div>
+  </div>
+</div>

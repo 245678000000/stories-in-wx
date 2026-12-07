@@ -12,7 +12,7 @@ from pathlib import Path
 from flask import Flask, Response, abort, g, jsonify, request, send_from_directory
 from werkzeug.exceptions import HTTPException
 
-from siwx import extract, keystore, logger as log
+from siwx import extract, keystore, live_sync as _live_sync, logger as log
 from siwx import paths as _paths
 from siwx import validate
 from siwx.discover import (add_manual_data_dir, find_account_conflicts,
@@ -57,7 +57,9 @@ def _access_log_t0():
 @app.after_request
 def _access_log(response):
     try:
-        if response.status_code != 404:
+        if response.status_code != 404 and not (
+            request.path == "/api/live-sync/status" and response.status_code == 200
+        ):
             ms = (time.perf_counter() - getattr(g, "_siwx_t0", time.perf_counter())) * 1000
             log.detailed("http", f"{request.method} {request.path} "
                                  f"{response.status_code} {ms:.0f}ms")
@@ -160,6 +162,10 @@ from siwx.api_plugins import bp as plugins_bp  # noqa: E402
 from siwx.api_stats import bp as stats_bp  # noqa: E402
 from siwx.api_sns import bp as sns_bp  # noqa: E402
 from siwx.api_backup import bp as backup_bp  # noqa: E402
+from siwx.api_ai import bp as ai_bp  # noqa: E402
+from siwx.api_cloud import bp as cloud_bp  # noqa: E402
+from siwx.api_fav import bp as fav_bp  # noqa: E402
+from siwx.api_voice import bp as voice_bp  # noqa: E402
 app.register_blueprint(chat_bp)
 app.register_blueprint(settings_bp)
 app.register_blueprint(export_bp)
@@ -169,6 +175,10 @@ app.register_blueprint(plugins_bp)
 app.register_blueprint(stats_bp)
 app.register_blueprint(sns_bp)
 app.register_blueprint(backup_bp)
+app.register_blueprint(ai_bp)
+app.register_blueprint(cloud_bp)
+app.register_blueprint(fav_bp)
+app.register_blueprint(voice_bp)
 
 # 插件发现与加载（目录自动发现，逐插件隔离；失败不阻塞启动）
 from siwx.plugins import load_all as _load_plugins  # noqa: E402
@@ -456,7 +466,7 @@ def _run_job(mode: str, db_dir=None, out_dir=None, no_cache=False, workers=None,
             _log(f"[job] 全自动完成")
 
         elif mode == "sync":
-            """增量同步：密钥缓存优先 → 收割缺失 → 只解密变更库。"""
+            """增量同步：密钥缓存优先 → 按需补漏 → 只解密主库或 WAL 有变更的库。"""
             dirs = find_wechat_data_dirs()
             if not dirs:
                 raise RuntimeError("未找到微信数据目录")
@@ -466,8 +476,29 @@ def _run_job(mode: str, db_dir=None, out_dir=None, no_cache=False, workers=None,
                     break
                 _log(f"[sync] 同步 {wxid}…")
                 entries = collect_db_files(db)
-                rep = extract.extract_keys_for_dir(db, _log,
-                                                   entries=entries, use_memory=True)
+                if not entries:
+                    try:
+                        os.listdir(db)
+                    except PermissionError:
+                        raise RuntimeError(
+                            "无法读取微信数据库目录（macOS 完全磁盘访问权限已失效）："
+                            "请前往「系统设置 → 隐私与安全性 → 完全磁盘访问权限」，"
+                            "删除旧的 StoriesInWX 后重新添加并重启应用。"
+                        )
+                    raise RuntimeError(
+                        f"账号 {wxid} 未读取到任何微信数据库文件（若在 macOS 上刚更新过应用，"
+                        "请在「完全磁盘访问权限」中删除旧条目并重新勾选 StoriesInWX 后重启）"
+                    )
+                # macOS/Linux 上优先复用已有密钥库，避免个别无关库缺密钥时反复触发 LLDB 附加阻塞
+                if sys.platform != "win32":
+                    rep = extract.extract_keys_for_dir(db, _log,
+                                                       entries=entries, use_memory=False)
+                    if rep["verified"] == 0:
+                        rep = extract.extract_keys_for_dir(db, _log,
+                                                           entries=entries, use_memory=True)
+                else:
+                    rep = extract.extract_keys_for_dir(db, _log,
+                                                       entries=entries, use_memory=True)
                 _log(f"[sync] {wxid}: 密钥 {rep['verified']}/{rep['total_salts']}")
                 if rep["verified"] > 0:
                     dec = extract.decrypt_dir(
@@ -475,8 +506,9 @@ def _run_job(mode: str, db_dir=None, out_dir=None, no_cache=False, workers=None,
                         entries=entries, use_cache=True,
                         workers=min(8, (os.cpu_count() or 4)))
                     _log(f"[sync] {wxid}: 解密 {dec['ok']} 成功 / "
-                         f"缓存 {dec['cached']} / 新增 {dec['failed']}")
+                         f"缓存 {dec['cached']} / 失败 {dec['failed']}")
             report = {"kind": "sync", "message": "增量同步完成"}
+            _live_sync.bump_rev(accounts=[w for w, _ in dirs])
 
         elif mode == "export":
             from siwx import exporter
@@ -682,31 +714,38 @@ def _plugin_theme_links() -> str:
     return "\n".join(parts)
 
 
+def _no_store_file(directory: Path, filename: str, mimetype: str | None = None):
+    """返回本地 UI 静态文件并禁用浏览器/WebView 缓存，避免更新后看到旧界面。"""
+    resp = send_from_directory(directory, filename, mimetype=mimetype)
+    resp.headers["Cache-Control"] = "no-store"
+    return resp
+
+
 @app.get("/app.css")
 def css():
-    return send_from_directory(UI_DIR, "app.css", mimetype="text/css")
+    return _no_store_file(UI_DIR, "app.css", mimetype="text/css")
 
 
 @app.get("/app.js")
 def js():
-    return send_from_directory(UI_DIR, "app.js", mimetype="text/javascript")
+    return _no_store_file(UI_DIR, "app.js", mimetype="text/javascript")
 
 
 @app.get("/common.js")
 def common_js():
-    return send_from_directory(UI_DIR, "common.js", mimetype="text/javascript")
+    return _no_store_file(UI_DIR, "common.js", mimetype="text/javascript")
 
 
 @app.get("/widgets.js")
 def widgets_js():
     """自绘控件（下拉/日期/菜单）：被 pages/*.js 以 ESM 静态 import 引用。"""
-    return send_from_directory(UI_DIR, "widgets.js", mimetype="text/javascript")
+    return _no_store_file(UI_DIR, "widgets.js", mimetype="text/javascript")
 
 
 @app.get("/onboarding.js")
 def onboarding_js():
     """首启全屏引导向导（壳层组件）：由 app.js 动态 import 调起。"""
-    return send_from_directory(UI_DIR, "onboarding.js", mimetype="text/javascript")
+    return _no_store_file(UI_DIR, "onboarding.js", mimetype="text/javascript")
 
 
 @app.get("/pages/<path:filename>")
@@ -732,10 +771,12 @@ def pages(filename: str):
             # 直接 f-string 作 re.sub 的 repl 会被当反向引用解析。
             text = re.sub(r"\?v=\d+", lambda _m: f"?v={_ver}",
                           target.read_text(encoding="utf-8"))
-            return Response(text, mimetype="text/javascript")
+            resp = Response(text, mimetype="text/javascript")
+            resp.headers["Cache-Control"] = "no-store"
+            return resp
         except OSError:
             pass
-    return send_from_directory(UI_DIR / "pages", filename)
+    return _no_store_file(UI_DIR / "pages", filename)
 
 
 @app.get("/vendor/<path:filename>")
@@ -1328,6 +1369,49 @@ def api_validate_path():
     return jsonify(result)
 
 
+@app.post("/api/keys/import")
+def api_import_keys():
+    """手动导入并验真微信数据库密钥（支持单条 64 位主密钥/单库密钥、x'...' 或 JSON）。"""
+    data = request.get_json(silent=True) or {}
+    key_text = str(data.get("key_text") or "").strip()
+    if not key_text:
+        return jsonify({"ok": False, "error": "请输入密钥内容"}), 400
+    db_dir = data.get("db_dir")
+    if db_dir:
+        from siwx import discover
+        v = discover.validate_db_path(str(db_dir))
+        if not v.get("ok"):
+            return jsonify({"ok": False, "error": f"db_dir 无效：{v.get('error') or '未识别到微信数据目录'}"}), 400
+    result = extract.import_manual_keys(key_text, db_dir=db_dir)
+    if result.get("ok"):
+        _invalidate_status_scan()
+        return jsonify(result)
+    return jsonify(result), 400
+
+
+@app.get("/api/live-sync/status")
+def api_live_sync_status():
+    """返回后台近实时无感同步状态与各领域版本号（响应 <1ms）。"""
+    return jsonify(_live_sync.get_status())
+
+
+@app.post("/api/live-sync/config")
+def api_live_sync_config():
+    """开启或暂停后台近实时同步并持久化。"""
+    data = request.get_json(silent=True) or {}
+    if "enabled" not in data:
+        return jsonify({"error": "参数缺失: enabled"}), 400
+    status = _live_sync.set_enabled(bool(data.get("enabled")))
+    return jsonify(status)
+
+
+@app.post("/api/live-sync/poke")
+def api_live_sync_poke():
+    """窗口回到前台时即时探测一次变动，返回最新状态。"""
+    status = _live_sync.poke()
+    return jsonify(status)
+
+
 _AUTO_SYNC_STARTED = False
 
 
@@ -1405,6 +1489,23 @@ def run_server(host="127.0.0.1", port=8787, open_browser=True,
     logging.getLogger("werkzeug").disabled = True
 
     _start_auto_sync_scheduler()
+
+    def _is_heavy_busy() -> bool:
+        with _lock:
+            if _job["running"]:
+                return True
+        with _backup_lock:
+            if _backup_job["running"]:
+                return True
+        try:
+            from siwx import cloud_sync as _cs
+            if _cs._SYNC_STATE.get("running"):
+                return True
+        except Exception:
+            pass
+        return False
+
+    _live_sync.start(is_busy=_is_heavy_busy, on_updated=_invalidate_status_scan)
 
     # URL 打开
     url = f"http://{host}:{port}"

@@ -455,6 +455,48 @@ def _contact_names(acc_dir: Path) -> dict:
     return names
 
 
+_FOLDED_CHATROOM_FLAG = 0x10000000  # 微信 4.x contact.flag 第 28 位：折叠该群聊
+
+
+def _contact_meta_for(acc_dir: Path, usernames) -> dict:
+    """按需读取 contact.db 中指定 username 的 (flag, verify_flag, alias)，用于识别折叠群聊与服务号。"""
+    wanted = sorted({(u or "").strip() for u in usernames if (u or "").strip()})
+    if not wanted:
+        return {}
+    p = acc_dir / "contact" / "contact.db"
+    sig = _file_signature(p)
+    if sig is None:
+        return {}
+    key = (str(p), "meta", tuple(wanted))
+    with _CACHE_LOCK:
+        hit = _CONTACT_CACHE.get(key)
+        if hit is not None and hit[0] == sig:
+            return hit[1]
+
+    meta = {}
+    try:
+        conn = sqlite3.connect(p)
+        try:
+            for i in range(0, len(wanted), 400):
+                chunk = wanted[i:i + 400]
+                marks = ",".join("?" for _ in chunk)
+                sql = ("SELECT username, flag, verify_flag, alias FROM contact "
+                       f"WHERE username IN ({marks})")
+                for un, flag, vf, alias in conn.execute(sql, chunk):
+                    un = (un or "").strip()
+                    if un:
+                        meta[un] = (int(flag or 0), int(vf or 0), (alias or "").strip())
+        except sqlite3.Error as e:
+            _logger.detailed("api", f"[contact] contact.db meta 查询降级 db={p.name}: {e}")
+        finally:
+            conn.close()
+    except Exception as e:
+        _logger.warn("api", f"[contact] contact.db meta 读取失败 db={p.name}: {type(e).__name__}: {e}")
+    with _CACHE_LOCK:
+        _CONTACT_CACHE[key] = (sig, meta)
+    return meta
+
+
 def _contact_names_for(acc_dir: Path, usernames) -> dict:
     """只读取指定 username 的联系人名，避免会话列表首次加载全表扫描 contact.db。"""
     wanted = sorted({(u or "").strip() for u in usernames if (u or "").strip()})
@@ -745,11 +787,13 @@ def sessions():
                 conn.close()
 
     try:
-        # 会话列表只需要当前 items 的显示名，按需查询比全表读取 contact.db 快得多。
+        # 会话列表只需要当前 items 的显示名与标志位，按需查询比全表读取 contact.db 快得多。
         names = _contact_names_for(acc, items.keys())
+        meta = _contact_meta_for(acc, items.keys())
     except Exception as e:
         _log(f"[sessions] _contact_names_for 失败: {e}")
         names = {}
+        meta = {}
 
     out = []
     for it in items.values():
@@ -759,12 +803,20 @@ def sessions():
         display = (names.get(un) or un).strip()
         if not display:
             continue
-        is_official = _is_official_account(un)
+        flag, verify_flag, alias = meta.get(un, (0, 0, ""))
+        is_group = un.endswith("@chatroom")
+        # 公众号/服务号：gh_ 前缀，或非群聊/非外部账号且带认证标记 + alias
+        is_official = _is_official_account(un) or (
+            not is_group and "@" not in un and verify_flag > 0 and bool(alias)
+        )
+        # 折叠的群聊：微信 4.x contact.flag 第 28 位（0x10000000）
+        is_folded = bool(is_group and (flag & _FOLDED_CHATROOM_FLAG))
         out.append({
             "username": un, "display": display,
-            "is_group": un.endswith("@chatroom"),
+            "is_group": is_group,
             "is_official": is_official,
-            "kind": "official" if is_official else ("group" if un.endswith("@chatroom") else "chat"),
+            "is_folded": is_folded,
+            "kind": "official" if is_official else ("group" if is_group else "chat"),
             "preview": (it.get("summary") or "")[:60],
             "last_time": it.get("last_time", 0),
         })
@@ -1698,18 +1750,54 @@ def _refetch_packed(db: Path, table: str, local_ids) -> dict:
     return out
 
 
+def _resolve_row_sender(text, origin, rsid, smap, my_base, self_ids, is_group, chat) -> str:
+    """快速解析单条消息行的发送者 wxid（用于按发言人筛选与群活跃统计）。"""
+    sender_wxid = ""
+    m = SENDER_PREFIX_RE.match(text[:100]) if text else None
+    if m and (m.group(1).startswith("wxid_") or m.group(1).startswith("gh_")
+              or m.group(1).endswith("@chatroom")):
+        sender_wxid = m.group(1)
+    if not sender_wxid and rsid:
+        sender_wxid = smap.get(int(rsid), "")
+    if not is_group:
+        if sender_wxid and sender_wxid != chat:
+            pass
+        elif origin == 1:
+            sender_wxid = my_base
+        else:
+            sender_wxid = chat
+    if is_group and not sender_wxid and origin == 1:
+        sender_wxid = my_base
+    if sender_wxid in self_ids:
+        sender_wxid = my_base
+    if is_group and sender_wxid == chat:
+        sender_wxid = ""
+    return sender_wxid
+
+
 def _filtered_messages_response(acc, account, chat, table, names, my_base,
                                 self_ids, is_group, q, kind, start_ts, end_ts,
-                                before, before_id, after, after_id, limit):
+                                before, before_id, after, after_id, limit,
+                                sender: str = ""):
     """筛选/搜索模式：Python 层匹配 + 内存游标分页。
 
-    类型与日期在缓存行上过滤，关键词大小写不敏感；总数精确返回，
-    游标语义与普通分页一致（before=更早窗口、after=更晚窗口）。
-    P1-8：超预算分片走降级缓存（_TextOnlyShard）——匹配用预存小写列，
-    命中行翻页后按页补取 packed，富化结果与全文缓存路径一致。"""
+    支持关键词 q（同时匹配本地语音转写文本）、类型 kind、日期 start/end 与
+    群聊发言人 sender 自由叠加筛选；总数精确返回，游标语义与普通分页一致。"""
     q_low = q.lower() if q else ""
+    sender_target = (sender or "").strip()
+    sender_match_set = (set(self_ids) | {my_base}) if (sender_target and sender_target in self_ids) else ({sender_target} if sender_target else set())
     type_set = _KIND_TYPES.get(kind, ()) if kind else ()
     resolve_many = make_record_resolver(acc, chat)
+
+    # 若携带关键词，预取本会话已有语音转写索引（无转写记录时毫秒返回空 dict）
+    voice_tx_map = {}
+    if q_low:
+        try:
+            from siwx import voice_stt
+            voice_tx_map = voice_stt.load_chat_transcripts(account, chat)
+        except Exception:
+            voice_tx_map = {}
+
     matches = []
     match_srcs = []   # 与 matches 平行：None=全文缓存行；Path=降级分片来源
     for db in shards_for(acc, chat):
@@ -1717,11 +1805,8 @@ def _filtered_messages_response(acc, account, chat, table, names, my_base,
         if mode == "full":
             for (ts, local_id, server_id, t, origin, rsid, text, packed,
                  smap) in rows:
-                # t 是完整 local_type：复合 49 的高 16 位 subtype 必须保留给
-                # _enrich_chat_row → _fmt；筛选比较只取低 16 位基本类型。
                 base_t = (t or 0) & 0xFFFF
                 if kind == "record":
-                    # 合并转发与普通 49 卡片同 type，必须解析内容才能区分（issue #31）
                     if base_t != 49 or not _is_recordinfo(text):
                         continue
                 elif type_set and base_t not in type_set:
@@ -1730,15 +1815,23 @@ def _filtered_messages_response(acc, account, chat, table, names, my_base,
                     continue
                 if end_ts and ts > end_ts:
                     continue
-                if q_low and q_low not in text.lower():
-                    continue
+                if sender_match_set:
+                    row_sender = _resolve_row_sender(
+                        text, origin, rsid, smap, my_base, self_ids, is_group, chat
+                    )
+                    if row_sender not in sender_match_set:
+                        continue
+                if q_low:
+                    hit = q_low in (text or "").lower()
+                    if not hit and base_t == 34 and voice_tx_map:
+                        vtxt = voice_tx_map.get((int(local_id or 0), int(ts or 0))) or ""
+                        hit = q_low in vtxt.lower()
+                    if not hit:
+                        continue
                 matches.append((ts, local_id, server_id, t, origin, rsid,
                                 text, packed, smap))
                 match_srcs.append(None)
         else:
-            # 降级分片：匹配直接用预存小写列（解码时 lower 一次），
-            # 不再每次搜索对每行分配一个新串；packed 恒为 None，
-            # 命中行在翻页后按页补取。
             for i, (ts, local_id, server_id, t, origin, rsid, text, _pk,
                     smap) in enumerate(rows):
                 base_t = (t or 0) & 0xFFFF
@@ -1751,8 +1844,19 @@ def _filtered_messages_response(acc, account, chat, table, names, my_base,
                     continue
                 if end_ts and ts > end_ts:
                     continue
-                if q_low and q_low not in lows[i]:
-                    continue
+                if sender_match_set:
+                    row_sender = _resolve_row_sender(
+                        text, origin, rsid, smap, my_base, self_ids, is_group, chat
+                    )
+                    if row_sender not in sender_match_set:
+                        continue
+                if q_low:
+                    hit = q_low in lows[i]
+                    if not hit and base_t == 34 and voice_tx_map:
+                        vtxt = voice_tx_map.get((int(local_id or 0), int(ts or 0))) or ""
+                        hit = q_low in vtxt.lower()
+                    if not hit:
+                        continue
                 matches.append((ts, local_id, server_id, t, origin, rsid,
                                 text, None, smap))
                 match_srcs.append(db)
@@ -1799,6 +1903,16 @@ def _filtered_messages_response(acc, account, chat, table, names, my_base,
             local_id, server_id, t, ts, origin, rsid, text, packed, smap,
             names, my_base, self_ids, is_group, chat,
             resolve_many=resolve_many))
+    try:
+        from siwx import watch_history
+        watch_history.attach_revoked_originals(account, chat, msgs)
+    except Exception:
+        pass
+    try:
+        from siwx import voice_stt
+        voice_stt.attach_transcripts(account, chat, msgs)
+    except Exception:
+        pass
     display = names.get(chat, chat)
     _log(f"[msg] 筛选返回 {len(msgs)}/{total} 条, q={'有' if q else '无'}, "
          f"kind={kind or '全部'}, has_more={has_more}, has_newer={has_newer}")
@@ -1847,9 +1961,10 @@ def messages():
     _log(f"[msg] 查询消息: account={account}, chat={chat}, table={table}, "
          f"before={before}, before_id={before_id}, after={after}, limit={limit}")
 
-    # ── 聊天内搜索/筛选（微信式）：q=关键词 kind=类型 start/end=日期 ──
+    # ── 聊天内搜索/筛选（微信式）：q=关键词 kind=类型 sender=群发言人 start/end=日期 ──
     q = (request.args.get("q") or "").strip()
     kind = (request.args.get("kind") or "").strip()
+    sender = (request.args.get("sender") or "").strip()
     start_d = (request.args.get("start") or "").strip()
     end_d = (request.args.get("end") or "").strip()
     if len(q) > 200:
@@ -1868,11 +1983,11 @@ def messages():
     end_ts = _day_ts(end_d, end=True) if end_d else None
     if (start_d and start_ts is None) or (end_d and end_ts is None):
         return jsonify({"error": "start/end 参数无效（格式 YYYY-MM-DD）"}), 400
-    if q or kind or start_ts or end_ts:
+    if q or kind or sender or start_ts or end_ts:
         return _filtered_messages_response(
             acc, account, chat, table, names, my_base, self_ids, is_group,
             q, kind, start_ts, end_ts,
-            before, before_id, after, after_id, limit)
+            before, before_id, after, after_id, limit, sender=sender)
 
     # 用分片索引只打开真正含该会话的分片（原来是把十几个库全扫一遍）。
     # 反向取最新的 limit 条（DESC），正向取最早的 limit 条（ASC）。
@@ -1954,6 +2069,16 @@ def messages():
             local_id, server_id, ltype, ts, origin, rsid,
             _decode_content(content), packed, smap,
             names, my_base, self_ids, is_group, chat, resolve_many=resolve_many))
+    try:
+        from siwx import watch_history
+        watch_history.attach_revoked_originals(account, chat, msgs)
+    except Exception:
+        pass
+    try:
+        from siwx import voice_stt
+        voice_stt.attach_transcripts(account, chat, msgs)
+    except Exception:
+        pass
 
     # ── 插件层（无插件时零开销）──────────────────────────────
     if msgs and _plugins.has_message_hooks():
@@ -2285,8 +2410,19 @@ def media_image():
         if body is None:
             return jsonify({"error": info,
                             "reason": _image_fail_reason(info)}), 404
-        return Response(body, mimetype=info,
-                        headers={"Cache-Control": "private, max-age=86400"})
+        headers = {"Cache-Control": "private, max-age=86400"}
+        if request.args.get("download", "") in ("1", "true"):
+            ext = {
+                "image/jpeg": "jpg",
+                "image/png": "png",
+                "image/gif": "gif",
+                "image/webp": "webp",
+                "image/bmp": "bmp",
+                "image/heic": "heic",
+            }.get(str(info).lower(), "jpg")
+            fname = f"siwx_img_{(md5 or str(local_id) or 'photo')[:12]}.{ext}"
+            headers["Content-Disposition"] = f'attachment; filename="{fname}"'
+        return Response(body, mimetype=info, headers=headers)
     except Exception as e:  # noqa: BLE001 端点级兜底：单图失败不能升级成 500
         _logger.detailed("api", f"[image] 未预期异常 account={account} "
                                 f"md5={(md5 or '')[:8]} local_id={local_id} "
@@ -2391,3 +2527,602 @@ def media_sticker():
             _STICKER_CACHE.popitem(last=False)
     return Response(body, mimetype=ctype,
                     headers={"Cache-Control": "private, max-age=86400"})
+
+
+@bp.get("/media-gallery")
+def media_gallery():
+    """返回指定会话中的图片与视频清单（供页内沉浸式灯箱与媒体墙浏览）。"""
+    account = request.args.get("account", "")
+    chat = request.args.get("chat", "")
+    limit_raw = _int_arg("limit", 240)
+    if limit_raw is None:
+        return jsonify({"error": "limit 参数无效"}), 400
+    limit = max(1, min(limit_raw, 600))
+    acc = _acc_dir_or_none(account)
+    if acc is None:
+        return jsonify({"error": "账号不存在或未解密"}), 404
+    if not chat:
+        return jsonify({"error": "缺少 chat 参数"}), 400
+
+    table = "Msg_" + hashlib.md5(chat.encode()).hexdigest()
+    names = _contact_names(acc)
+    my_base, self_ids = self_ids_for(acc, account)
+    is_group = chat.endswith("@chatroom")
+    resolve_many = make_record_resolver(acc, chat)
+
+    rows_all = []
+    for db in reversed(shards_for(acc, chat)):
+        conn = sqlite3.connect(db)
+        try:
+            smap = _sender_map(conn)
+            sql = (
+                f"SELECT local_id, server_id, local_type, create_time, "
+                f"origin_source, real_sender_id, message_content, packed_info_data "
+                f"FROM [{table}] WHERE (local_type & 65535) IN (3, 43) "
+                f"ORDER BY create_time DESC, local_id DESC LIMIT ?"
+            )
+            for r in conn.execute(sql, (limit,)):
+                rows_all.append((r, smap))
+        except sqlite3.Error:
+            continue
+        finally:
+            conn.close()
+
+    rows_all.sort(key=lambda x: (x[0][3] or 0, x[0][0] or 0), reverse=True)
+    rows_all = rows_all[:limit]
+
+    items = []
+    for (local_id, server_id, ltype, ts, origin, rsid, content, packed), smap in rows_all:
+        m = _enrich_chat_row(
+            local_id, server_id, ltype, ts, origin, rsid,
+            _decode_content(content), packed, smap,
+            names, my_base, self_ids, is_group, chat, resolve_many=resolve_many,
+        )
+        base_t = (ltype or 0) & 0xFFFF
+        if base_t == 3:
+            md5 = m.get("md5") or ""
+            bmd5 = m.get("bubble_md5") or ""
+            # 检查本机是否存在同 md5 实况照片伴随视频
+            live_src = ""
+            if md5 and re.fullmatch(r"[0-9a-fA-F]{32}", md5):
+                vp, _ = media.locate_video(account, md5.lower())
+                if vp is not None and vp.is_file():
+                    live_src = f"/api/chat/media/video?account={account}&md5={md5.lower()}"
+            items.append({
+                "kind": "image",
+                "id": local_id,
+                "ts": ts,
+                "sender": m.get("sender_name") or m.get("sender") or "",
+                "md5": md5,
+                "bubble_md5": bmd5,
+                "live_src": live_src,
+            })
+        elif base_t == 43:
+            vmeta = m.get("video") or {}
+            vmd5 = (vmeta.get("md5") or m.get("md5") or "").lower()
+            if vmd5:
+                items.append({
+                    "kind": "video",
+                    "id": local_id,
+                    "ts": ts,
+                    "sender": m.get("sender_name") or m.get("sender") or "",
+                    "md5": vmd5,
+                    "duration": vmeta.get("duration") or 0,
+                })
+
+    return jsonify({"account": account, "chat": chat, "total": len(items), "items": items})
+
+
+def _pb_read_varint(buf: bytes, idx: int) -> tuple[int, int]:
+    val = 0
+    shift = 0
+    n = len(buf)
+    while idx < n:
+        b = buf[idx]
+        idx += 1
+        val |= (b & 0x7F) << shift
+        if not (b & 0x80):
+            return val, idx
+        shift += 7
+    return val, idx
+
+
+def _pb_parse_fields(buf: bytes) -> list[tuple[int, int, object]]:
+    """极简容错 protobuf 字段解包（用于解析 chat_room.ext_buffer 群成员群昵称）。"""
+    out = []
+    idx = 0
+    n = len(buf)
+    while idx < n:
+        tag, idx = _pb_read_varint(buf, idx)
+        if tag <= 0:
+            break
+        fno = tag >> 3
+        wt = tag & 7
+        if wt == 0:
+            v, idx = _pb_read_varint(buf, idx)
+            out.append((fno, wt, v))
+        elif wt == 2:
+            ln, idx = _pb_read_varint(buf, idx)
+            if ln < 0 or idx + ln > n:
+                break
+            out.append((fno, wt, buf[idx:idx + ln]))
+            idx += ln
+        elif wt == 5:
+            if idx + 4 > n:
+                break
+            out.append((fno, wt, buf[idx:idx + 4]))
+            idx += 4
+        elif wt == 1:
+            if idx + 8 > n:
+                break
+            out.append((fno, wt, buf[idx:idx + 8]))
+            idx += 8
+        else:
+            break
+    return out
+
+
+def _parse_chatroom_ext_buffer(ext_buf: bytes | None) -> tuple[dict[str, str], set[str], list[str]]:
+    """解析 chat_room.ext_buffer → ({username: 群昵称}, 管理员集合, 成员顺序列表)。"""
+    group_nicks: dict[str, str] = {}
+    admins: set[str] = set()
+    order: list[str] = []
+    if not ext_buf:
+        return group_nicks, admins, order
+    try:
+        for fno, wt, val in _pb_parse_fields(bytes(ext_buf)):
+            if fno != 1 or wt != 2 or not isinstance(val, (bytes, bytearray)):
+                continue
+            uname = ""
+            gnick = ""
+            mflag = 0
+            for sf, swt, sval in _pb_parse_fields(bytes(val)):
+                if sf == 1 and swt == 2:
+                    uname = bytes(sval).decode("utf-8", errors="ignore").strip()
+                elif sf == 2 and swt == 2:
+                    gnick = bytes(sval).decode("utf-8", errors="ignore").strip()
+                elif sf in (3, 4) and swt == 0 and isinstance(sval, int):
+                    mflag = sval
+            if uname:
+                order.append(uname)
+                if gnick:
+                    group_nicks[uname] = gnick
+                # 微信群成员标记位 2048 通常代表群管理员
+                if mflag and (mflag & 2048):
+                    admins.add(uname)
+    except Exception:
+        pass
+    return group_nicks, admins, order
+
+
+def _collect_group_members(acc: Path, account: str, chat: str) -> list[dict]:
+    """收集群聊完整成员列表（合并 contact.db 成员表、群昵称与实际发言统计）。"""
+    my_base, self_ids = self_ids_for(acc, account)
+    contact_db = acc / "contact" / "contact.db"
+    owner = ""
+    group_nicks: dict[str, str] = {}
+    admins: set[str] = set()
+    member_usernames: list[str] = []
+    contact_info: dict[str, dict] = {}
+
+    if contact_db.is_file():
+        conn = sqlite3.connect(f"file:{contact_db}?mode=ro", uri=True)
+        try:
+            row = conn.execute(
+                "SELECT id, owner, ext_buffer FROM chat_room WHERE username = ? LIMIT 1",
+                (chat,),
+            ).fetchone()
+            room_id = None
+            if row:
+                room_id, owner, ext_buf = row[0], (row[1] or "").strip(), row[2]
+                group_nicks, admins, ext_order = _parse_chatroom_ext_buffer(ext_buf)
+                member_usernames.extend(ext_order)
+            if room_id is not None:
+                for (u,) in conn.execute(
+                    """SELECT c.username FROM chatroom_member cm
+                       JOIN contact c ON c.id = cm.member_id
+                       WHERE cm.room_id = ?""",
+                    (room_id,),
+                ):
+                    u = (u or "").strip()
+                    if u and u not in member_usernames:
+                        member_usernames.append(u)
+            # 批量读取 contact 详细信息
+            for un, remark, nick, alias in conn.execute(
+                "SELECT username, remark, nick_name, alias FROM contact"
+            ):
+                un = (un or "").strip()
+                if un:
+                    contact_info[un] = {
+                        "remark": (remark or "").strip(),
+                        "nick_name": (nick or "").strip(),
+                        "alias": (alias or "").strip(),
+                    }
+        except sqlite3.Error as e:
+            _logger.detailed("api", f"[members] 读取 contact.db 失败 chat={chat}: {e}")
+        finally:
+            conn.close()
+
+    # 统计每位成员在该群里的真实发言数（顺带把已退群但曾发言的历史成员也收进来）
+    msg_counts: dict[str, int] = {}
+    table = "Msg_" + hashlib.md5(chat.encode()).hexdigest()
+    for db in shards_for(acc, chat):
+        conn = sqlite3.connect(db)
+        try:
+            smap = _sender_map(conn)
+            for origin, rsid, content in conn.execute(
+                f"SELECT origin_source, real_sender_id, message_content FROM [{table}]"
+            ):
+                # 仅在需要时取前缀（大部分行靠 rsid 即可 O(1) 命中，极快）
+                su = ""
+                if rsid:
+                    su = smap.get(int(rsid), "")
+                if not su and origin == 1:
+                    su = my_base
+                if not su and isinstance(content, str) and content:
+                    m = SENDER_PREFIX_RE.match(content[:100])
+                    if m:
+                        su = m.group(1)
+                if su in self_ids:
+                    su = my_base
+                if su and su != chat:
+                    msg_counts[su] = msg_counts.get(su, 0) + 1
+        except sqlite3.Error:
+            continue
+        finally:
+            conn.close()
+
+    in_room_set = set(member_usernames)
+    all_users = list(dict.fromkeys(member_usernames + list(msg_counts.keys())))
+    out = []
+    for u in all_users:
+        ci = contact_info.get(u) or {}
+        remark = ci.get("remark") or ""
+        nick = ci.get("nick_name") or ""
+        alias = ci.get("alias") or ""
+        gnick = group_nicks.get(u) or ""
+        display = remark or gnick or nick or alias or u
+        if u == owner:
+            role = "群主"
+        elif u in admins:
+            role = "管理员"
+        elif u in in_room_set:
+            role = "成员"
+        else:
+            role = "历史发言成员"
+        out.append({
+            "username": u,
+            "display": display,
+            "group_nick": gnick,
+            "remark": remark,
+            "nick_name": nick,
+            "alias": alias,
+            "role": role,
+            "is_owner": u == owner,
+            "is_admin": u in admins,
+            "is_me": u in self_ids or u == my_base,
+            "in_room": u in in_room_set,
+            "msg_count": msg_counts.get(u, 0),
+        })
+
+    # 排序：先按发言数降序，再按群主/管理员/成员优先
+    role_rank = {"群主": 0, "管理员": 1, "成员": 2, "历史发言成员": 3}
+    out.sort(key=lambda x: (-x["msg_count"], role_rank.get(x["role"], 9), x["display"]))
+    return out
+
+
+@bp.get("/members")
+def group_members():
+    """查询群成员列表（含本群发言统计与角色），并支持 export=xlsx|csv|json 导出。"""
+    account = request.args.get("account", "")
+    chat = request.args.get("chat", "")
+    export_fmt = (request.args.get("export") or "").strip().lower()
+    acc = _acc_dir_or_none(account)
+    if acc is None:
+        return jsonify({"error": "账号不存在或未解密"}), 404
+    if not chat:
+        return jsonify({"error": "缺少 chat 参数"}), 400
+
+    names = _contact_names(acc)
+    chat_display = names.get(chat, chat)
+    members = _collect_group_members(acc, account, chat)
+
+    if export_fmt in ("csv", "xlsx", "json"):
+        safe_title = re.sub(r'[\\/:*?"<>|]+', "_", chat_display or chat).strip("_") or "group"
+        stamp = _dt.now().strftime("%Y%m%d_%H%M%S")
+        if export_fmt == "json":
+            import json as _json
+            body = _json.dumps(
+                {"account": account, "chat": chat, "display": chat_display,
+                 "count": len(members), "members": members},
+                ensure_ascii=False, indent=2,
+            ).encode("utf-8")
+            return Response(
+                body,
+                mimetype="application/json; charset=utf-8",
+                headers={"Content-Disposition": f'attachment; filename="{safe_title}_members_{stamp}.json"'},
+            )
+        if export_fmt == "csv":
+            import csv as _csv
+            import io as _io
+            buf = _io.StringIO()
+            w = _csv.writer(buf)
+            w.writerow(["显示名", "群昵称", "好友备注", "微信昵称", "微信号", "微信ID", "群内身份", "本群发言数"])
+            for m in members:
+                w.writerow([
+                    m["display"], m["group_nick"], m["remark"], m["nick_name"],
+                    m["alias"], m["username"], m["role"], m["msg_count"],
+                ])
+            body = ("\ufeff" + buf.getvalue()).encode("utf-8")
+            return Response(
+                body,
+                mimetype="text/csv; charset=utf-8",
+                headers={"Content-Disposition": f'attachment; filename="{safe_title}_members_{stamp}.csv"'},
+            )
+        if export_fmt == "xlsx":
+            import io as _io
+            import openpyxl
+            wb = openpyxl.Workbook()
+            ws = wb.active
+            ws.title = "群成员名单"
+            ws.append(["显示名", "群昵称", "好友备注", "微信昵称", "微信号", "微信ID", "群内身份", "本群发言数"])
+            for m in members:
+                ws.append([
+                    m["display"], m["group_nick"], m["remark"], m["nick_name"],
+                    m["alias"], m["username"], m["role"], m["msg_count"],
+                ])
+            bio = _io.BytesIO()
+            wb.save(bio)
+            return Response(
+                bio.getvalue(),
+                mimetype="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                headers={"Content-Disposition": f'attachment; filename="{safe_title}_members_{stamp}.xlsx"'},
+            )
+
+    return jsonify({
+        "account": account,
+        "chat": chat,
+        "display": chat_display,
+        "total": len(members),
+        "members": members,
+    })
+
+
+def _table_to_chat_map(acc: Path) -> dict[str, str]:
+    """构建 {Msg_<md5>: chat_username} 反查表，覆盖 session.db 与全部分片 Name2Id。"""
+    tmap: dict[str, str] = {}
+    sdb = acc / "session" / "session.db"
+    if sdb.is_file():
+        conn = sqlite3.connect(f"file:{sdb}?mode=ro", uri=True)
+        try:
+            for (un,) in conn.execute("SELECT username FROM SessionTable"):
+                un = (un or "").strip()
+                if un:
+                    tmap["Msg_" + hashlib.md5(un.encode()).hexdigest()] = un
+        except sqlite3.Error:
+            pass
+        finally:
+            conn.close()
+    cdb = acc / "contact" / "contact.db"
+    if cdb.is_file():
+        conn = sqlite3.connect(f"file:{cdb}?mode=ro", uri=True)
+        try:
+            for (un,) in conn.execute("SELECT username FROM contact"):
+                un = (un or "").strip()
+                if un:
+                    tmap.setdefault("Msg_" + hashlib.md5(un.encode()).hexdigest(), un)
+            for (un,) in conn.execute("SELECT username FROM chat_room"):
+                un = (un or "").strip()
+                if un:
+                    tmap.setdefault("Msg_" + hashlib.md5(un.encode()).hexdigest(), un)
+        except sqlite3.Error:
+            pass
+        finally:
+            conn.close()
+    return tmap
+
+
+@bp.get("/search")
+def global_search():
+    """全库跨会话全文搜索：支持关键词、消息类型筛选，自动联合搜索本地语音转写。"""
+    account = request.args.get("account", "")
+    q = (request.args.get("q") or "").strip()
+    kind = (request.args.get("kind") or "").strip()
+    include_official = request.args.get("include_official", "") in ("1", "true")
+    limit_raw = _int_arg("limit", 100)
+    if limit_raw is None:
+        return jsonify({"error": "limit 参数无效"}), 400
+    limit = max(1, min(limit_raw, 300))
+
+    if not q:
+        return jsonify({"error": "请输入搜索关键词"}), 400
+    if len(q) > 200:
+        return jsonify({"error": "搜索关键词过长（≤200 字符）"}), 400
+    if kind and kind not in _KIND_TYPES:
+        return jsonify({"error": f"kind 参数无效: {kind}"}), 400
+
+    acc = _acc_dir_or_none(account)
+    if acc is None:
+        return jsonify({"error": "账号不存在或未解密"}), 404
+
+    q_low = q.lower()
+    type_set = _KIND_TYPES.get(kind, ()) if kind else ()
+    names = _contact_names(acc)
+    my_base, self_ids = self_ids_for(acc, account)
+    tmap = _table_to_chat_map(acc)
+
+    # 先搜本地语音转写库（若有离线转写结果，一并命中）
+    hits: list[dict] = []
+    seen_keys: set[tuple] = set()
+    if not kind or kind == "voice":
+        try:
+            from siwx import voice_stt
+            for vh in voice_stt.search_transcripts(account, q, limit=limit):
+                chat = vh["chat"]
+                if not include_official and _is_official_account(chat):
+                    continue
+                k = (chat, vh["ts"], vh["local_id"])
+                seen_keys.add(k)
+                hits.append({
+                    "chat": chat,
+                    "chat_display": names.get(chat, chat),
+                    "is_group": chat.endswith("@chatroom"),
+                    "id": vh["local_id"],
+                    "ts": vh["ts"],
+                    "kind": "voice",
+                    "sender_wxid": vh.get("sender") or "",
+                    "sender_name": names.get(vh.get("sender") or "", vh.get("sender") or ""),
+                    "text": f"[语音转文字] {vh['text']}",
+                    "from_voice": True,
+                })
+        except Exception:
+            pass
+
+    # 遍历各分片中的 Msg_ 表做全文检索（默认跳过公众号推送分片 biz_message_*）
+    by_shard = message_tables_by_shard(acc)
+    max_scan_hits = max(limit * 4, 400)
+    for db, tables in by_shard.items():
+        if not include_official and db.name.startswith("biz_message"):
+            continue
+        conn = sqlite3.connect(f"file:{db}?mode=ro", uri=True)
+        try:
+            smap = _sender_map(conn)
+            for table in tables:
+                chat = tmap.get(table, "")
+                if not chat:
+                    continue
+                if not include_official and _is_official_account(chat):
+                    continue
+                is_group = chat.endswith("@chatroom")
+                sql = (
+                    f"SELECT local_id, local_type, create_time, origin_source, "
+                    f"real_sender_id, message_content FROM [{table}]"
+                )
+                if type_set:
+                    placeholders = ",".join(str(int(x)) for x in type_set)
+                    sql += f" WHERE (local_type & 65535) IN ({placeholders})"
+                try:
+                    cur = conn.execute(sql)
+                except sqlite3.Error:
+                    continue
+                for lid, ltype, ts, origin, rsid, raw_content in cur:
+                    if not raw_content:
+                        continue
+                    text = _decode_content(raw_content)
+                    if not text or q_low not in text.lower():
+                        continue
+                    base_t = (ltype or 0) & 0xFFFF
+                    if kind == "record" and (base_t != 49 or not _is_recordinfo(text)):
+                        continue
+                    # 剥离群消息发送者前缀后构造简洁摘要
+                    sender_wxid = _resolve_row_sender(
+                        text, origin, rsid, smap, my_base, self_ids, is_group, chat
+                    )
+                    clean_text = text
+                    m_pre = SENDER_PREFIX_RE.match(clean_text[:100])
+                    if m_pre and (
+                        m_pre.group(1).startswith("wxid_")
+                        or m_pre.group(1).startswith("gh_")
+                        or m_pre.group(1).endswith("@chatroom")
+                    ):
+                        clean_text = clean_text[m_pre.end():]
+                    rendered = _fmt(ltype, clean_text) if base_t != 1 else clean_text
+                    if q_low not in (rendered or "").lower() and q_low not in clean_text.lower():
+                        continue
+                    k = (chat, int(ts or 0), int(lid or 0))
+                    if k in seen_keys:
+                        continue
+                    seen_keys.add(k)
+                    display_text = (rendered or clean_text).strip()
+                    # 围绕命中的关键词截取前后片段，避免整篇长 XML 撑爆
+                    pos = display_text.lower().find(q_low)
+                    if pos >= 0 and len(display_text) > 160:
+                        lo = max(0, pos - 48)
+                        hi = min(len(display_text), pos + len(q) + 96)
+                        snippet = ("…" if lo > 0 else "") + display_text[lo:hi] + ("…" if hi < len(display_text) else "")
+                    else:
+                        snippet = display_text[:180] + ("…" if len(display_text) > 180 else "")
+                    hits.append({
+                        "chat": chat,
+                        "chat_display": names.get(chat, chat),
+                        "is_group": is_group,
+                        "id": int(lid or 0),
+                        "ts": int(ts or 0),
+                        "kind": KIND_MAP.get(base_t, "text" if base_t == 1 else "other"),
+                        "sender_wxid": sender_wxid,
+                        "sender_name": names.get(sender_wxid, sender_wxid) if sender_wxid else "",
+                        "text": snippet,
+                        "from_voice": False,
+                    })
+                    if len(hits) >= max_scan_hits:
+                        break
+                if len(hits) >= max_scan_hits:
+                    break
+        except sqlite3.Error:
+            continue
+        finally:
+            conn.close()
+        if len(hits) >= max_scan_hits:
+            break
+
+    hits.sort(key=lambda x: (x["ts"], x["id"]), reverse=True)
+    total_hits = len(hits)
+    truncated = total_hits >= max_scan_hits
+
+    # 按会话聚合命中统计（方便前端快速按联系人过滤搜索结果）
+    by_chat_map: dict[str, dict] = {}
+    for h in hits:
+        c = h["chat"]
+        rec = by_chat_map.get(c)
+        if rec is None:
+            by_chat_map[c] = {
+                "chat": c,
+                "display": h["chat_display"],
+                "is_group": h["is_group"],
+                "count": 1,
+                "latest_ts": h["ts"],
+            }
+        else:
+            rec["count"] += 1
+            if h["ts"] > rec["latest_ts"]:
+                rec["latest_ts"] = h["ts"]
+    by_chat = sorted(by_chat_map.values(), key=lambda x: (-x["count"], -x["latest_ts"]))[:40]
+
+    return jsonify({
+        "account": account,
+        "q": q,
+        "total": total_hits,
+        "truncated": truncated,
+        "by_chat": by_chat,
+        "results": hits[:limit],
+    })
+
+
+@bp.get("/revokes")
+def chat_revokes():
+    """返回本地防撤回留痕记录（纯只读捕获）。"""
+    account = request.args.get("account", "")
+    limit = _int_arg("limit", 100)
+    if limit is None:
+        return jsonify({"error": "limit 参数无效"}), 400
+    acc = _acc_dir_or_none(account)
+    if acc is None:
+        return jsonify({"error": "账号不存在或未解密"}), 404
+    from siwx import watch_history
+    items = watch_history.list_revokes(account, limit=limit)
+    return jsonify({"account": account, "total": len(items), "items": items})
+
+
+@bp.get("/contact-events")
+def contact_events():
+    """返回联系人与群聊变动时间轴。"""
+    account = request.args.get("account", "")
+    limit = _int_arg("limit", 120)
+    if limit is None:
+        return jsonify({"error": "limit 参数无效"}), 400
+    acc = _acc_dir_or_none(account)
+    if acc is None:
+        return jsonify({"error": "账号不存在或未解密"}), 404
+    from siwx import watch_history
+    data = watch_history.list_contact_events(account, limit=limit)
+    return jsonify({"account": account, **data})

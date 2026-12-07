@@ -165,28 +165,131 @@ def _clean_stale_parts(dst: Path) -> None:
                        f"清理陈旧解密临时文件 {removed} 个（dst={dst.name}）")
 
 
-def decrypt_database(src: Path, dst: Path, enc_key: bytes, progress=None) -> int:
-    """流式整库解密：页读 → AES-256-CBC → 明文 SQLite 写出。返回总页数。
+def _wal_checksum(buf: bytes, s0: int, s1: int, big_endian: bool):
+    """计算 SQLite WAL 累计校验和（每 8 字节一组，兼容小端/大端魔数）。"""
+    fmt = ">2I" if big_endian else "<2I"
+    for x0, x1 in struct.iter_unpack(fmt, buf):
+        s0 = (s0 + x0 + s1) & 0xFFFFFFFF
+        s1 = (s1 + x1 + s0) & 0xFFFFFFFF
+    return s0, s1
 
-    优化（v0.3.2）:
-    - 内联 CBC XOR：消除函数调用开销（~9% 提升）
-    - 预计算常量：CT_LEN 提到循环外
-    - 进度回调降频：每 100 页回调一次
 
-    优化（CBC 链式 XOR）:
-    - 由「大整数 ``from_bytes``/``to_bytes``」改为 pycryptodome 的 C 实现
-      ``strxor.strxor``。原写法占单库解密耗时约 39%（``from_bytes`` 28%
-      + ``to_bytes`` 11%），实测内核 164 → 419 MB/s、整账号端到端 1.39x，
-      输出**字节级等价**（见 ``tests/test_regressions.py::TestCryptoIntact``）。
-      ``strxor`` 属于既有的 pycryptodome 依赖，未引入任何新的外部依赖。
-    """
-    from Crypto.Cipher import AES
-    from Crypto.Util import strxor
+def _verify_wal_page_hmac(mac_key: bytes, pgno: int, page: bytes, salt: bytes) -> bool:
+    """校验 WAL 帧内单页的 SQLCipher 4 HMAC-SHA512（防止合并并发撕裂页）。"""
+    if len(page) != PAGE_SZ:
+        return False
+    if pgno == 1:
+        if page[:SALT_SZ] != salt:
+            return False
+        hmac_data = page[SALT_SZ: PAGE_SZ - RESERVE_SZ + IV_SZ]
+    else:
+        hmac_data = page[: PAGE_SZ - RESERVE_SZ + IV_SZ]
+    stored = page[PAGE_SZ - HMAC_SZ:]
+    hm = hmac.new(mac_key, hmac_data, hashlib.sha512)
+    hm.update(struct.pack("<I", pgno))
+    return hmac.compare_digest(hm.digest(), stored)
 
-    tmp_copy = None
-    tmp_out = None
+
+def _read_wal_bytes(wal_path: Path):
+    """读取 -wal 文件原始字节；被进程占用时复制到临时文件再读。"""
+    if not wal_path.is_file():
+        return None
     try:
-        fin = open(src, "rb", buffering=8 * 1024 * 1024)
+        return wal_path.read_bytes()
+    except OSError:
+        tmp = None
+        try:
+            fd, name = tempfile.mkstemp(prefix="siwx_wal_", suffix=".tmp")
+            os.close(fd)
+            tmp = Path(name)
+            shutil.copy2(wal_path, tmp)
+            return tmp.read_bytes()
+        except OSError:
+            return None
+        finally:
+            if tmp is not None:
+                tmp.unlink(missing_ok=True)
+
+
+def _read_wal_header(wal_path: Path) -> bytes:
+    """快速读取 -wal 文件前 32 字节头（用于并发 checkpoint 变更检测）。"""
+    if not wal_path.is_file():
+        return b""
+    try:
+        with open(wal_path, "rb") as f:
+            return f.read(32)
+    except OSError:
+        return b""
+
+
+def _read_wal_committed(src: Path, salt: bytes, enc_key: bytes):
+    """解析同目录下 SQLCipher 4 的 -wal 文件，提取所有已提交事务的最新加密页。
+
+    严格遵循 SQLite WAL 事务边界：
+      - 校验 32 字节 WAL 头魔数、页长（4096）与头校验和；
+      - 逐帧校验 salt1/salt2 与累计校验和，遇到旧轮次残留帧或截断立即停止；
+      - 仅在遇到 db_size > 0（事务提交帧）且整批帧通过 SQLCipher 4 HMAC 验真后
+        才合入结果，彻底规避未提交事务与并发写撕裂。
+
+    返回 (committed_pages: dict[pgno, bytes], committed_db_size: int, wal_hdr_32: bytes)。
+    """
+    wal_path = src.with_name(src.name + "-wal")
+    data = _read_wal_bytes(wal_path)
+    if not data or len(data) < 32:
+        return {}, 0, b""
+    hdr = data[:32]
+    frame_sz = 24 + PAGE_SZ
+    if len(data) < 32 + frame_sz:
+        return {}, 0, hdr
+
+    magic, _ver, pgsz, _ckpt, s1, s2, c1, c2 = struct.unpack(">8I", hdr)
+    if magic not in (0x377F0682, 0x377F0683) or pgsz != PAGE_SZ:
+        return {}, 0, hdr
+    big_endian = (magic == 0x377F0683)
+    hc1, hc2 = _wal_checksum(hdr[:24], 0, 0, big_endian)
+    if (hc1, hc2) != (c1, c2):
+        return {}, 0, hdr
+
+    mac_key = _mac_key(enc_key, salt)
+    rc1, rc2 = hc1, hc2
+    pos = 32
+    pending = {}
+    committed = {}
+    committed_db_sz = 0
+    total_len = len(data)
+
+    while pos + frame_sz <= total_len:
+        fh = data[pos: pos + 24]
+        pgno, db_sz, fs1, fs2, fc1, fc2 = struct.unpack(">6I", fh)
+        if fs1 != s1 or fs2 != s2 or pgno == 0:
+            break
+        page = data[pos + 24: pos + frame_sz]
+        rc1, rc2 = _wal_checksum(fh[:8], rc1, rc2, big_endian)
+        rc1, rc2 = _wal_checksum(page, rc1, rc2, big_endian)
+        if (rc1, rc2) != (fc1, fc2):
+            break
+        pending[pgno] = page
+        if db_sz > 0:
+            # 事务提交点：整批帧全部通过 SQLCipher 4 HMAC 验真才合并
+            if all(_verify_wal_page_hmac(mac_key, pno, pb, salt) for pno, pb in pending.items()):
+                committed.update(pending)
+                committed_db_sz = db_sz
+                pending.clear()
+            else:
+                _slog.warn("cipher", f"WAL 提交事务 HMAC 校验未通过 src={src.name}，截断于上一完整事务")
+                pending.clear()
+                break
+        pos += frame_sz
+
+    if committed_db_sz > 0:
+        committed = {pno: pb for pno, pb in committed.items() if pno <= committed_db_sz}
+    return committed, committed_db_sz, hdr
+
+
+def _open_src_for_read(src: Path):
+    """打开源加密库只读流；若被微信占用则复制到唯一临时文件再打开。"""
+    try:
+        return open(src, "rb", buffering=8 * 1024 * 1024), None
     except OSError:
         # 同 _read_page1：唯一临时名，避免同进程并发撞名互相覆盖。
         # 审计 §3.3/核查 B1：三段失败分开抛，错误消息区分「建临时文件失败 /
@@ -200,95 +303,173 @@ def decrypt_database(src: Path, dst: Path, enc_key: bytes, progress=None) -> int
         try:
             shutil.copy2(src, tmp_copy)
         except OSError as e:
-            # 复制失败时立刻清理，否则空的 mkstemp 文件会残留在 TEMP
-            # （异常会跳过下方第二个 try 的 finally）。
             tmp_copy.unlink(missing_ok=True)
-            tmp_copy = None
             raise OSError(f"复制 {src} 到临时文件失败: {e}") from e
         try:
-            fin = open(tmp_copy, "rb", buffering=8 * 1024 * 1024)
+            return open(tmp_copy, "rb", buffering=8 * 1024 * 1024), tmp_copy
         except OSError as e:
             tmp_copy.unlink(missing_ok=True)
-            tmp_copy = None
             raise OSError(f"打开 {src} 的临时副本失败: {e}") from e
 
-    try:
-        size = os.fstat(fin.fileno()).st_size
-        if size < PAGE_SZ:
-            raise ValueError("文件不足一页")
-        page1 = fin.read(PAGE_SZ)
-        if not verify_enc_key(enc_key, page1):
-            # 上下文进异常消息（多账号场景定位是哪个库哪个密钥；严守脱敏口径）
-            raise ValueError(
-                f"page1 HMAC 验证失败（密钥不匹配） src={src.name} "
-                f"salt={page1[:SALT_SZ].hex()} key={mask_key(enc_key.hex())}"
-            )
-        dst = Path(dst)
-        dst.parent.mkdir(parents=True, exist_ok=True)
-        total_pages = (size + PAGE_SZ - 1) // PAGE_SZ
 
-        # 先写同目录临时文件，整库成功后再原子替换。原实现直接写 dst，一旦解密
-        # 中途异常（磁盘满、源库被截断），会把原本有效的明文库覆盖成截断文件，
-        # 而 manifest 仍认为它是好的 —— 只能整库重解。
-        _clean_stale_parts(dst)   # 上一次中断残留（>1h）先清掉，再建新 .part
-        fd, _tmp_name = tempfile.mkstemp(prefix=dst.name + ".", suffix=".part",
-                                        dir=dst.parent)
-        os.close(fd)
-        tmp_out = Path(_tmp_name)
+def decrypt_database(src: Path, dst: Path, enc_key: bytes, progress=None) -> int:
+    """流式整库解密（支持自动合并 -wal 已提交帧）：页读 → AES-256-CBC → 明文 SQLite 写出。
 
-        # 输出临时文件创建失败（权限/磁盘满）时带上 dst 上下文（审计 §3.3:159）
+    优化（v0.3.2）:
+    - 内联 CBC XOR：消除函数调用开销（~9% 提升）
+    - 预计算常量：CT_LEN 提到循环外
+    - 进度回调降频：每 100 页回调一次
+
+    优化（CBC 链式 XOR）:
+    - 由「大整数 ``from_bytes``/``to_bytes``」改为 pycryptodome 的 C 实现
+      ``strxor.strxor``，输出字节级等价。
+
+    WAL 实时合并：
+    - 若同目录存在有效且已提交的 `<src>-wal` 加密帧，自动按最新提交事务覆盖对应页，
+      并在读取前后核对 WAL 头防止并发 checkpoint 竞态；无有效 WAL 帧时走原极速流式路径。
+    """
+    from Crypto.Cipher import AES
+    from Crypto.Util import strxor
+
+    src = Path(src)
+    dst = Path(dst)
+    wal_path = src.with_name(src.name + "-wal")
+    max_attempts = 2
+
+    for attempt in range(max_attempts):
+        fin, tmp_copy = _open_src_for_read(src)
+        tmp_out = None
         try:
-            fout = open(tmp_out, "wb", buffering=8 * 1024 * 1024)
-        except OSError as e:
-            raise OSError(f"输出临时文件创建失败 dst={dst}: {e}") from e
-        with fout:
-            aes = AES.new(enc_key, AES.MODE_ECB)
-            body_len = PAGE_SZ - RESERVE_SZ  # 4016
-            CT_LEN = body_len - SALT_SZ      # 4000
-            aes_dec = aes.decrypt
-            xor = strxor.strxor             # C 实现，等长入参
-            zeros = b"\x00" * RESERVE_SZ
+            size = os.fstat(fin.fileno()).st_size
+            if size < PAGE_SZ:
+                raise ValueError("文件不足一页")
+            page1 = fin.read(PAGE_SZ)
+            if not verify_enc_key(enc_key, page1):
+                raise ValueError(
+                    f"page1 HMAC 验证失败（密钥不匹配） src={src.name} "
+                    f"salt={page1[:SALT_SZ].hex()} key={mask_key(enc_key.hex())}"
+                )
+            salt = page1[:SALT_SZ]
+            wal_pages, wal_db_sz, wal_hdr_before = _read_wal_committed(src, salt, enc_key)
+            main_pages = (size + PAGE_SZ - 1) // PAGE_SZ
+            if wal_pages and wal_db_sz > 0:
+                total_pages = max(wal_db_sz, max(wal_pages))
+                # 合并 WAL 时重新从主库打开一次快照，确保主库视图不早于 WAL 读取
+                fin.close()
+                if tmp_copy:
+                    try:
+                        tmp_copy.unlink(missing_ok=True)
+                    except OSError:
+                        pass
+                    tmp_copy = None
+                fin, tmp_copy = _open_src_for_read(src)
+                size = os.fstat(fin.fileno()).st_size
+                main_pages = (size + PAGE_SZ - 1) // PAGE_SZ
+                page1 = fin.read(PAGE_SZ)
+                if len(page1) < PAGE_SZ:
+                    raise ValueError("文件不足一页")
+            else:
+                wal_pages = {}
+                total_pages = main_pages
 
-            # 页 1：前 16 字节是 salt，密文从 16 开始
-            iv = page1[PAGE_SZ - RESERVE_SZ: PAGE_SZ - RESERVE_SZ + IV_SZ]
-            ct = page1[SALT_SZ: body_len]
-            pt = xor(iv + ct[:CT_LEN - 16], aes_dec(ct))
-            fout.write(SQLITE_HDR)
-            fout.write(pt)
-            fout.write(zeros)
-            if progress:
-                progress(1, total_pages)
+            dst.parent.mkdir(parents=True, exist_ok=True)
+            _clean_stale_parts(dst)   # 上一次中断残留（>1h）先清掉，再建新 .part
+            fd, _tmp_name = tempfile.mkstemp(prefix=dst.name + ".", suffix=".part",
+                                            dir=dst.parent)
+            os.close(fd)
+            tmp_out = Path(_tmp_name)
 
-            # 后续页：内联循环（消除函数调用开销）
-            for pgno, chunk in enumerate(iter(lambda: fin.read(PAGE_SZ), b""), start=2):
-                if len(chunk) < PAGE_SZ:
-                    chunk = chunk + b"\x00" * (PAGE_SZ - len(chunk))
-                iv = chunk[PAGE_SZ - RESERVE_SZ: PAGE_SZ - RESERVE_SZ + IV_SZ]
-                ct = chunk[:body_len]
-                pt = xor(iv + ct[:len(ct) - 16], aes_dec(ct))
+            try:
+                fout = open(tmp_out, "wb", buffering=8 * 1024 * 1024)
+            except OSError as e:
+                raise OSError(f"输出临时文件创建失败 dst={dst}: {e}") from e
+
+            with fout:
+                aes = AES.new(enc_key, AES.MODE_ECB)
+                body_len = PAGE_SZ - RESERVE_SZ  # 4016
+                CT_LEN = body_len - SALT_SZ      # 4000
+                aes_dec = aes.decrypt
+                xor = strxor.strxor              # C 实现，等长入参
+                zeros = b"\x00" * RESERVE_SZ
+                zero_page = b"\x00" * PAGE_SZ
+
+                # 页 1：优先使用 WAL 最新提交的第 1 页
+                p1_enc = wal_pages.get(1, page1)
+                iv = p1_enc[PAGE_SZ - RESERVE_SZ: PAGE_SZ - RESERVE_SZ + IV_SZ]
+                ct = p1_enc[SALT_SZ: body_len]
+                pt = xor(iv + ct[:CT_LEN - 16], aes_dec(ct))
+                fout.write(SQLITE_HDR)
                 fout.write(pt)
                 fout.write(zeros)
-                if progress and pgno % 100 == 0:
-                    progress(pgno, total_pages)
-            if progress:
-                progress(total_pages, total_pages)
-        os.replace(tmp_out, dst)   # 原子替换，成功后才覆盖旧明文库
-        tmp_out = None
-        return total_pages
-    finally:
-        fin.close()
-        # 审计核查 C.5：两处 unlink 都可能因文件占用抛 OSError 而掩盖原始
-        # 解密异常，各自包 try 静默（清理失败不该顶掉真实错误）。
-        if tmp_copy:
-            try:
-                tmp_copy.unlink(missing_ok=True)
-            except OSError:
-                pass
-        if tmp_out is not None:
-            try:
-                tmp_out.unlink(missing_ok=True)   # 失败路径清理半成品
-            except OSError:
-                pass
+                if progress:
+                    progress(1, total_pages)
+
+                if not wal_pages:
+                    # 无有效 WAL 帧：保持原版零开销流式路径
+                    for pgno, chunk in enumerate(iter(lambda: fin.read(PAGE_SZ), b""), start=2):
+                        if len(chunk) < PAGE_SZ:
+                            chunk = chunk + b"\x00" * (PAGE_SZ - len(chunk))
+                        iv = chunk[PAGE_SZ - RESERVE_SZ: PAGE_SZ - RESERVE_SZ + IV_SZ]
+                        ct = chunk[:body_len]
+                        pt = xor(iv + ct[:len(ct) - 16], aes_dec(ct))
+                        fout.write(pt)
+                        fout.write(zeros)
+                        if progress and pgno % 100 == 0:
+                            progress(pgno, total_pages)
+                else:
+                    # 存在已提交 WAL 帧：逐页合并覆盖并按 wal_db_sz 控制最终页数
+                    for pgno in range(2, total_pages + 1):
+                        main_chunk = fin.read(PAGE_SZ) if pgno <= main_pages else b""
+                        chunk = wal_pages.get(pgno)
+                        if chunk is None:
+                            if not main_chunk:
+                                fout.write(zero_page)
+                                if progress and pgno % 100 == 0:
+                                    progress(pgno, total_pages)
+                                continue
+                            chunk = main_chunk
+                            if len(chunk) < PAGE_SZ:
+                                chunk = chunk + b"\x00" * (PAGE_SZ - len(chunk))
+                        iv = chunk[PAGE_SZ - RESERVE_SZ: PAGE_SZ - RESERVE_SZ + IV_SZ]
+                        ct = chunk[:body_len]
+                        pt = xor(iv + ct[:len(ct) - 16], aes_dec(ct))
+                        fout.write(pt)
+                        fout.write(zeros)
+                        if progress and pgno % 100 == 0:
+                            progress(pgno, total_pages)
+                if progress:
+                    progress(total_pages, total_pages)
+
+            # 若合并了 WAL 且读取期间微信恰好发生 checkpoint 重置 WAL 头，则重试一次保证一致性
+            if wal_pages and attempt + 1 < max_attempts:
+                wal_hdr_after = _read_wal_header(wal_path)
+                if wal_hdr_after != wal_hdr_before:
+                    _slog.detailed("cipher", f"检测到 WAL 头在解密期间变更 src={src.name}，重试一次")
+                    continue
+
+            os.replace(tmp_out, dst)   # 原子替换，成功后才覆盖旧明文库
+            tmp_out = None
+            # 清理输出目录中可能由只读打开残留的旧 -wal/-shm，避免 SQLite 读到过期页
+            for suffix in ("-wal", "-shm"):
+                try:
+                    dst.with_name(dst.name + suffix).unlink(missing_ok=True)
+                except OSError:
+                    pass
+            if wal_pages:
+                _slog.detailed("cipher", f"已合并 WAL 帧 {len(wal_pages)} 页 → {dst.name}（总 {total_pages} 页）")
+            return total_pages
+        finally:
+            fin.close()
+            if tmp_copy:
+                try:
+                    tmp_copy.unlink(missing_ok=True)
+                except OSError:
+                    pass
+            if tmp_out is not None:
+                try:
+                    tmp_out.unlink(missing_ok=True)   # 失败或重试路径清理半成品
+                except OSError:
+                    pass
 
 
 def encrypt_database(src: Path, dst: Path, enc_key: bytes, salt: bytes = None,

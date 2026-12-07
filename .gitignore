@@ -34,3 +34,20 @@ siwx-issues-report.md
 node_modules/
 docs/.vitepress/cache/
 docs/.vitepress/dist/
+
+# Python 虚拟环境与本地隐私数据/密钥防误推
+.venv/
+venv/
+stories-in-wx/
+.env
+.env.*
+*.db
+*.db-wal
+*.db-shm
+*.sqlite
+*.sqlite3
+.siwx_*.json
+
+# macOS 原生壳编译二进制与临时图标中间目录（仅保留源码与最终 icns）
+macos-app/StoriesInWX
+macos-app/AppIcon.iconset/

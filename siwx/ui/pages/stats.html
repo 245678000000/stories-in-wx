@@ -1,7 +1,21 @@
 <div class="st-wrap">
   <div class="st-bar">
     <div class="st-bar-main">
-      <div class="st-filter st-filter-range">
+      <div class="st-mode-tabs" role="tablist" aria-label="统计视图切换">
+        <button id="st-tab-annual" class="st-tab on" type="button" role="tab" aria-selected="true">✨ 年度报告</button>
+        <button id="st-tab-overview" class="st-tab" type="button" role="tab" aria-selected="false">📊 常规统计</button>
+      </div>
+
+      <!-- 年度报告模式：年份快速切换 -->
+      <div class="st-filter st-filter-year" id="st-year-wrap">
+        <label class="st-label">统计年份</label>
+        <div class="st-year-row">
+          <div id="st-year-pills" class="st-year-pills"></div>
+        </div>
+      </div>
+
+      <!-- 常规统计模式：时间范围筛选（保持原有结构） -->
+      <div class="st-filter st-filter-range hidden" id="st-range-wrap">
         <label class="st-label">时间范围</label>
         <div class="st-range-row">
           <div id="st-range"></div>
@@ -15,7 +29,8 @@
     </div>
     <div class="st-actions">
       <span class="hint" id="st-meta"></span>
-      <button id="st-refresh" class="btn">重新统计</button>
+      <button id="st-export-annual" class="btn btn-primary" type="button">导出年度报告</button>
+      <button id="st-refresh" class="btn" type="button">重新统计</button>
     </div>
   </div>
 

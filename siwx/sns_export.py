@@ -14,6 +14,7 @@ from __future__ import annotations
 import html as _html
 import json
 import logging
+import os
 import re
 import time
 from pathlib import Path
@@ -80,13 +81,44 @@ def _card_to_dict(card: dict | None) -> dict | None:
     return sns.public_card(card)
 
 
+def _load_display_names(db_path: Path) -> dict:
+    """从同账号解密目录的 contact/contact.db 按需加载 username → 备注/昵称 映射。"""
+    import sqlite3
+    contact_db = Path(db_path).parent.parent / "contact" / "contact.db"
+    if not contact_db.is_file():
+        return {}
+    names = {}
+    try:
+        conn = sqlite3.connect(f"file:{contact_db}?mode=ro", uri=True)
+        try:
+            for un, remark, nick, alias in conn.execute(
+                "SELECT username, remark, nick_name, alias FROM contact"
+            ):
+                un = (un or "").strip()
+                if not un:
+                    continue
+                for v in (remark, nick, alias):
+                    v = (v or "").strip()
+                    if v and v != un and "\ufffd" not in v:
+                        names[un] = v
+                        break
+        finally:
+            conn.close()
+    except sqlite3.Error:
+        return {}
+    return names
+
+
 def _feed_to_dict(feed: dict, media_map: dict | None = None) -> dict:
+    raw_author = feed.get("user_name") or feed.get("username") or ""
+    display_author = feed.get("_author_display") or raw_author
     d = {
         "tid": feed.get("tid"),
         "id": feed.get("id"),
         "time": feed.get("ts"),
         "timeText": _ts(feed.get("ts") or 0),
-        "author": feed.get("user_name") or feed.get("username"),
+        "author": display_author,
+        "authorUsername": raw_author,
         "text": feed.get("content_desc") or "",
         "kind": feed.get("content_kind"),
         "card": _card_to_dict(feed.get("card")),
@@ -306,18 +338,47 @@ def _html_card(card: dict | None) -> str:
 
 # ── 媒体下载 ────────────────────────────────────────────────────────
 
+def _media_stem(tid, ts: int, idx: int, suffix: str, dup_ts: bool) -> str:
+    """按发布时间生成导出媒体文件主名：YYYY-MM-DD_HHMMSS_<序号>[_live]。
+
+    同秒若存在多条动态（dup_ts=True），追加短 tid 后缀防止重名覆盖；
+    无有效时间戳时回退到旧规则 <tid>_<序号>。
+    """
+    seq = int(idx) + 1
+    if ts and ts > 0:
+        try:
+            tstr = time.strftime("%Y-%m-%d_%H%M%S", time.localtime(ts))
+            if dup_ts:
+                short_tid = str(tid or "")[-4:]
+                return f"{tstr}_{short_tid}_{seq}{suffix}"
+            return f"{tstr}_{seq}{suffix}"
+        except (OSError, ValueError, OverflowError):
+            pass
+    return f"{tid}_{seq}{suffix}"
+
+
 def download_media(feeds, media_dir: Path, cache_dir=None,
                    want_images=True, want_videos=True, want_livephotos=True,
                    progress=None, concurrency: int = DEFAULT_CONCURRENCY) -> dict:
-    """并发下载动态里的媒体，返回 ``{(tid, index): 相对路径}`` 与统计。
+    """并发下载动态里的媒体，返回 ``{(tid, index, suffix): 相对路径}`` 与统计。
 
-    媒体文件命名：``<postId>_<index>.<ext>``，实况照片加 ``_live`` 后缀。
+    媒体文件按发布时间命名：``YYYY-MM-DD_HHMMSS_<序号>.<ext>``（实况照片加
+    ``_live`` 后缀），并同步将文件修改时间设为发布时间，便于按时间线浏览。
     """
     from concurrent.futures import ThreadPoolExecutor, as_completed
 
     media_dir.mkdir(parents=True, exist_ok=True)
+    # 统计同秒是否有多条不同动态，决定是否附加短 tid 消歧
+    ts_tids: dict[int, set] = {}
+    for feed in feeds:
+        fts = int(feed.get("ts") or 0)
+        if fts > 0:
+            ts_tids.setdefault(fts, set()).add(feed.get("tid"))
+
     tasks = []
     for feed in feeds:
+        fts = int(feed.get("ts") or 0)
+        dup_ts = fts > 0 and len(ts_tids.get(fts) or ()) > 1
         for i, m in enumerate(feed.get("medias", [])):
             if not m.get("url"):
                 continue
@@ -326,11 +387,11 @@ def download_media(feeds, media_dir: Path, cache_dir=None,
                 continue
             if not is_video and not want_images:
                 continue
-            tasks.append((feed.get("tid"), i, m, ""))
+            tasks.append((feed.get("tid"), fts, dup_ts, i, m, ""))
             # 实况照片：主图之外再下一段短视频（key 在 <enc key>）
             lp = m.get("live_photo")
             if lp and lp.get("url") and want_livephotos:
-                tasks.append((feed.get("tid"), i, lp, "_live"))
+                tasks.append((feed.get("tid"), fts, dup_ts, i, lp, "_live"))
 
     media_map: dict = {}
     stat = {"ok": 0, "fail": 0, "bytes": 0, "total": len(tasks),
@@ -339,7 +400,7 @@ def download_media(feeds, media_dir: Path, cache_dir=None,
         return {"map": media_map, **stat}
 
     def _one(task):
-        tid, idx, m, suffix = task
+        tid, fts, dup_ts, idx, m, suffix = task
         # tid/idx 归属随下载链路传给 _log_media_ok（成功 detailed 带定位维度）
         r = sns_cdn.fetch_media(m.get("url"), key=m.get("key"),
                                 token=m.get("token"), cache_dir=cache_dir,
@@ -347,9 +408,16 @@ def download_media(feeds, media_dir: Path, cache_dir=None,
         if not r["ok"]:
             return tid, idx, suffix, None, 0, r.get("error"), r.get("reason")
         data = sns_cdn.strip_wechat_tail(r["data"])
-        name = f"{tid}_{idx}{suffix}.{r['ext']}"
+        stem = _media_stem(tid, fts, idx, suffix, dup_ts)
+        name = f"{stem}.{r['ext']}"
+        dst = media_dir / name
         try:
-            (media_dir / name).write_bytes(data)
+            dst.write_bytes(data)
+            if fts and fts > 0:
+                try:
+                    os.utime(dst, (fts, fts))
+                except OSError:
+                    pass
         except OSError as e:
             return tid, idx, suffix, None, 0, f"write: {e}", "write-error"
         return tid, idx, suffix, f"media/{name}", len(data), None, None
@@ -647,7 +715,8 @@ def run_sns_export(db_path: Path, account: str, fmt: str = "json",
         return {"ok": False, "error": f"不支持的格式: {fmt}"}
 
     t0 = time.time()
-    feeds = list(_iter_feeds(db_path, usernames, start, end, keyword=keyword))
+    users_clean = [str(u).strip() for u in (usernames or []) if str(u).strip()]
+    feeds = list(_iter_feeds(db_path, users_clean or None, start, end, keyword=keyword))
     if limit:
         feeds = feeds[:limit]
     if not feeds:
@@ -657,8 +726,24 @@ def run_sns_export(db_path: Path, account: str, fmt: str = "json",
         return {"ok": True, "empty": True, "count": 0, "file": None,
                 "error": None, "message": "没有符合条件的动态"}
 
+    # 加载联系人备注/昵称：既用于导出正文展示，也用于指定联系人导出时的文件命名
+    display_names = _load_display_names(db_path)
+    if display_names:
+        for fd in feeds:
+            raw_u = (fd.get("user_name") or fd.get("username") or "").strip()
+            if raw_u and raw_u in display_names:
+                fd["_author_display"] = display_names[raw_u]
+
     stamp = time.strftime("%Y%m%d_%H%M%S")
-    folder = _safe_name(f"{account}_朋友圈_{stamp}")
+    if len(users_clean) == 1:
+        who = display_names.get(users_clean[0]) or users_clean[0]
+        base_label = f"{who}_朋友圈"
+    elif len(users_clean) > 1:
+        first_who = display_names.get(users_clean[0]) or users_clean[0]
+        base_label = f"{first_who}等{len(users_clean)}人_朋友圈"
+    else:
+        base_label = f"{account}_朋友圈"
+    folder = _safe_name(f"{base_label}_{stamp}")
     if export_root is None:
         from . import paths as _paths
         export_root = _paths.exports_root()
@@ -681,11 +766,12 @@ def run_sns_export(db_path: Path, account: str, fmt: str = "json",
     meta = {
         "account": account, "exportedAt": _ts(int(time.time())),
         "count": len(feeds), "format": fmt,
+        "usernames": users_clean or None,
         "range": {"start": feeds[-1].get("ts"), "end": feeds[0].get("ts")},
         "media": media_stat,
     }
     ext = _EXT[fmt]
-    path = out_dir / f"{_safe_name(account)}_朋友圈.{ext}"
+    path = out_dir / f"{_safe_name(base_label)}.{ext}"
     n = _WRITERS[fmt](path, feeds, media_map, meta)
 
     return {

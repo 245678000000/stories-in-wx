@@ -7,6 +7,7 @@
 全局收割：微信内存只扫一次，用全部账号 salt 联合集验证，再分发给各账号。
 日志脱敏：只输出 salt 与打码密钥，永不出明文。
 """
+import os
 import platform
 import time
 from pathlib import Path
@@ -261,6 +262,18 @@ def extract_keys_for_dir(db_dir: str, log=print, preset=None,
     return report
 
 
+def _wal_stat(db_path: Path):
+    """获取对应 -wal 文件状态 (wal_size, wal_mtime_ns, wal_hdr_hex)，用于缓存失效判定。"""
+    wal = db_path.with_name(db_path.name + "-wal")
+    try:
+        st = wal.stat()
+        with open(wal, "rb") as f:
+            hdr_hex = f.read(32).hex()
+        return st.st_size, int(st.st_mtime_ns), hdr_hex
+    except OSError:
+        return 0, 0, ""
+
+
 def decrypt_dir(db_dir: str, out_dir: str, log=print, entries=None,
                 workers=None, use_cache=True, should_cancel=None) -> dict:
     """并行解密 + 产物缓存：源库 (mtime_ns,size) 未变直接命中，秒回。
@@ -351,11 +364,10 @@ def decrypt_dir(db_dir: str, out_dir: str, log=print, entries=None,
         except OSError as oe:
             mtime, mtime_ns, size_now = 0, None, e.size
             _slog.warn("decrypt", f"stat 失败 {e.rel}: {oe}（该库缓存将永不命中）")
+        wal_size, wal_mtime_ns, wal_hdr = _wal_stat(e.path)
         m = manifest.get(e.rel)
         dst = out_root / e.rel
-        # S6：缓存命中不再比对 manifest 里的 key（密钥已不落盘）。
-        # 能走到这里说明密钥已从 keystore 解析成功；(mtime_ns,size) 未变且
-        # 产物存在即为有效缓存。旧条目没有 mtime_ns 时回退秒级 mtime。
+        # S6：缓存命中需同时满足主库 (mtime_ns, size) 与对应 -wal (wal_size, wal_mtime_ns, wal_hdr) 均未变更。
         if use_cache and m and m.get("size") == e.size and dst.is_file():
             if m.get("mtime_ns") is not None and mtime_ns is not None:
                 fresh = int(m["mtime_ns"]) == mtime_ns
@@ -363,6 +375,14 @@ def decrypt_dir(db_dir: str, out_dir: str, log=print, entries=None,
                 fresh = m.get("mtime") == mtime
             else:
                 fresh = False   # 当前 stat 失败，不敢判缓存
+            if fresh:
+                # 兼容旧 manifest（无 wal_* 字段）：只要当前也没有 -wal（wal_size == 0）即视为一致
+                wal_fresh = (
+                    m.get("wal_size", 0) == wal_size
+                    and m.get("wal_mtime_ns", 0) == wal_mtime_ns
+                    and m.get("wal_hdr", "") == wal_hdr
+                )
+                fresh = wal_fresh
             if fresh:
                 cached += 1
                 files.append({"rel": e.rel, "size_mb": _round_mb(e.size),
@@ -381,7 +401,7 @@ def decrypt_dir(db_dir: str, out_dir: str, log=print, entries=None,
             log(f"  [decrypt] ▲ 跳过 {e.rel}：已有产物来自其他副本目录")
             continue
         tasks.append((e.rel, str(e.path), str(dst), key_hex))
-        pre_stat[e.rel] = (mtime, mtime_ns, size_now)
+        pre_stat[e.rel] = (mtime, mtime_ns, size_now, wal_size, wal_mtime_ns, wal_hdr)
 
     log(f"[decrypt] 待解密: {len(tasks)} 个, 缓存命中: {cached}, 缺密钥: {skipped}")
 
@@ -420,18 +440,22 @@ def decrypt_dir(db_dir: str, out_dir: str, log=print, entries=None,
             # P2-7：manifest 必须记录**解密前**的 (mtime_ns,size)。解密窗口内
             # 源库若被写入且大小不变，写解密后 stat 会让下次错误命中旧产物、
             # 新增消息永久缺失；此时宁可删条目、下次强制重解。
-            prev = pre_stat.get(rel) or (0, None, e.size)
+            prev = pre_stat.get(rel) or (0, None, e.size, 0, 0, "")
             changed = None
             try:
                 st2 = e.path.stat()
             except OSError as oe:
                 changed = f"解密后 stat 失败: {oe}"
             else:
+                wal2_size, wal2_mtime_ns, wal2_hdr = _wal_stat(e.path)
                 if prev[1] is None:
                     changed = "解密前 stat 失败，无法确认源库稳定"
                 elif st2.st_size != prev[2] or int(st2.st_mtime_ns) != prev[1]:
                     changed = (f"源库在解密期间变化(size {prev[2]}->{st2.st_size}, "
                                f"mtime_ns {prev[1]}->{st2.st_mtime_ns})")
+                elif wal2_size != prev[3] or wal2_mtime_ns != prev[4] or wal2_hdr != prev[5]:
+                    changed = (f"WAL 在解密期间变化(size {prev[3]}->{wal2_size}, "
+                               f"mtime_ns {prev[4]}->{wal2_mtime_ns})")
             if changed:
                 manifest.pop(rel, None)
                 _slog.warn("decrypt",
@@ -440,6 +464,9 @@ def decrypt_dir(db_dir: str, out_dir: str, log=print, entries=None,
                 manifest[rel] = {"size": prev[2],
                                  "mtime": prev[0],
                                  "mtime_ns": prev[1],
+                                 "wal_size": prev[3],
+                                 "wal_mtime_ns": prev[4],
+                                 "wal_hdr": prev[5],
                                  "pages": pages}
                 dirty += 1
         elif status == "cancelled":
@@ -611,3 +638,330 @@ def auto_all(out_dir: str, log=print, use_cache=True, workers=None):
             _slog.detailed("extract", f"账号 {wxid} 无已验证密钥，跳过解密")
         accounts.append({**rep, "decrypt": dec})
     return accounts
+
+
+# ── 手动导入密钥（支持 raw key、x'<96hex>'、JSON 映射与 32 字节主密钥派生）──
+
+_HEX32_RE = __import__("re").compile(r"^[0-9a-fA-F]{32}$")
+_HEX64_RE = __import__("re").compile(r"(?<![0-9a-fA-F])([0-9a-fA-F]{64})(?![0-9a-fA-F])")
+_HEX96_RE = __import__("re").compile(r"(?<![0-9a-fA-F])([0-9a-fA-F]{96})(?![0-9a-fA-F])")
+
+_MANUAL_PBKDF2_DIGEST = "sha512"
+_MANUAL_PBKDF2_ITERATIONS = 256000
+_MANUAL_PBKDF2_DKLEN = 32
+_MANUAL_MAX_CANDIDATES = 200
+
+
+def _parse_manual_key_input(key_text: str):
+    """解析用户手动输入的密钥文本，返回 (explicit_pairs, candidates)。
+
+    - explicit_pairs: list[(salt_hex, key_hex)]，包含 96 位 hex（前 64 位 key + 后 32 位 salt）
+      以及 JSON 中以 32 位 salt 为键的条目；
+    - candidates: list[str]，去重且保序的 64 位十六进制候选密钥（可为单库 raw key
+      或微信 4.x 32 字节 passphrase 主密钥）。
+    """
+    import json as _json
+
+    text = (key_text or "").strip()
+    if not text:
+        return [], []
+
+    explicit_pairs = []
+    seen_pairs = set()
+    candidates = []
+    seen_cands = set()
+
+    def _add_cand(h: str):
+        hl = h.lower()
+        if hl not in seen_cands and len(candidates) < _MANUAL_MAX_CANDIDATES:
+            seen_cands.add(hl)
+            candidates.append(hl)
+
+    def _add_pair(salt_hex: str, key_hex: str):
+        sl, kl = salt_hex.lower(), key_hex.lower()
+        if (sl, kl) not in seen_pairs:
+            seen_pairs.add((sl, kl))
+            explicit_pairs.append((sl, kl))
+        _add_cand(kl)
+
+    def _clean_hex_str(v: str) -> str:
+        s = v.strip()
+        if len(s) >= 3 and s[0] in ("x", "X") and s[1] in ("'", '"') and s[-1] == s[1]:
+            s = s[2:-1].strip()
+        if s.lower().startswith("0x"):
+            s = s[2:].strip()
+        return s
+
+    def _walk_json(obj):
+        if isinstance(obj, dict):
+            # 识别 {"salt": "...", "key"/"enc_key": "..."} 结构
+            salt_val = obj.get("salt")
+            key_val = obj.get("key") or obj.get("enc_key") or obj.get("raw_key")
+            if isinstance(salt_val, str) and isinstance(key_val, str):
+                cs, ck = _clean_hex_str(salt_val), _clean_hex_str(key_val)
+                if _HEX32_RE.match(cs) and len(ck) == 64 and _HEX64_RE.fullmatch(ck):
+                    _add_pair(cs, ck)
+            for k, v in obj.items():
+                if isinstance(k, str) and _HEX32_RE.match(k.strip()):
+                    sk = k.strip()
+                    if isinstance(v, str):
+                        cv = _clean_hex_str(v)
+                        if len(cv) == 64 and _HEX64_RE.fullmatch(cv):
+                            _add_pair(sk, cv)
+                        elif len(cv) == 96 and _HEX96_RE.fullmatch(cv):
+                            _add_pair(cv[64:], cv[:64])
+                    elif isinstance(v, dict):
+                        kv = v.get("key") or v.get("enc_key") or v.get("raw_key")
+                        if isinstance(kv, str):
+                            ck = _clean_hex_str(kv)
+                            if len(ck) == 64 and _HEX64_RE.fullmatch(ck):
+                                _add_pair(sk, ck)
+                            elif len(ck) == 96 and _HEX96_RE.fullmatch(ck):
+                                _add_pair(ck[64:], ck[:64])
+                _walk_json(v)
+        elif isinstance(obj, list):
+            for item in obj:
+                _walk_json(item)
+        elif isinstance(obj, str):
+            cv = _clean_hex_str(obj)
+            if len(cv) == 96 and _HEX96_RE.fullmatch(cv):
+                _add_pair(cv[64:], cv[:64])
+            elif len(cv) == 64 and _HEX64_RE.fullmatch(cv):
+                _add_cand(cv)
+
+    # 1) 优先尝试 JSON 解析（兼容 all_keys.json / keystore.bin / 各类导出工具 JSON）
+    if text[0] in ("{", "["):
+        try:
+            _walk_json(_json.loads(text))
+        except ValueError:
+            pass
+
+    # 2) 提取所有 96 位 hex（例如 x'<64位key><32位salt>'）
+    for m in _HEX96_RE.findall(text):
+        _add_pair(m[64:], m[:64])
+
+    # 3) 提取所有独立 64 位 hex（例如单个主密钥、单库 raw key 或多行文本）
+    cleaned = text.replace("0x", " ").replace("0X", " ")
+    for m in _HEX64_RE.findall(cleaned):
+        _add_cand(m)
+
+    return explicit_pairs, candidates
+
+
+def import_manual_keys(key_text: str, db_dir: str = None) -> dict:
+    """手动导入并验真微信数据库密钥，验真通过后写入本地密钥库。
+
+    验证顺序：
+      1. 显式 (salt, raw_key) 对直接做 SQLCipher 4 page-1 HMAC 验真；
+      2. 64 位 hex 候选作为单库 raw key 逐库验真；
+      3. 仍未命中的库，将 64 位 hex 候选作为微信 4.x 32 字节 passphrase，
+         使用 PBKDF2-HMAC-SHA512 (256000 次迭代) 派生独立密钥并验真。
+    """
+    import hashlib
+
+    explicit_pairs, candidates = _parse_manual_key_input(key_text)
+    if not explicit_pairs and not candidates:
+        return {
+            "ok": False,
+            "error": "未识别到有效的 64 位或 96 位十六进制密钥，请检查粘贴内容（支持单条密钥、x'...' 或 JSON）。",
+        }
+
+    if db_dir:
+        dirs = [(wxid_of(db_dir), str(db_dir))]
+    else:
+        dirs = find_wechat_data_dirs()
+    if not dirs:
+        return {"ok": False, "error": "未找到微信数据目录，请先选择或手动指定数据目录。"}
+
+    page1_by_salt = {}
+    salt_to_dbs = {}
+    perm_denied = False
+    for _wxid, d in dirs:
+        try:
+            os.listdir(d)
+        except PermissionError:
+            perm_denied = True
+            _slog.warn("keystore", f"[manual] 无权限访问微信数据目录: {d}")
+            continue
+        except OSError:
+            pass
+        try:
+            entries = collect_db_files(d)
+        except PermissionError:
+            perm_denied = True
+            _slog.warn("keystore", f"[manual] 无权限读取数据库目录: {d}")
+            continue
+        except OSError as e:
+            _slog.warn("keystore", f"[manual] 收集数据库失败 dir={d}: {e}")
+            continue
+        for e in entries:
+            page1_by_salt.setdefault(e.salt_hex, e.page1)
+            salt_to_dbs.setdefault(e.salt_hex, []).append(e.rel)
+
+    if not page1_by_salt:
+        if perm_denied or (platform.system() == "Darwin" and any("Containers/com.tencent.xinWeChat" in d for _, d in dirs)):
+            return {
+                "ok": False,
+                "error": (
+                    "macOS 隐私保护拦截了对微信数据目录的读取（Operation not permitted）。"
+                    "请打开「系统设置 → 隐私与安全性 → 完全磁盘访问权限」，添加并勾选「微信记忆（StoriesInWX）」后重启应用。"
+                ),
+            }
+        return {"ok": False, "error": "目标目录下未发现有效的加密数据库文件（.db）。"}
+
+    store = keystore.load()
+    verified_existing = {}
+    for salt_hex, page1 in page1_by_salt.items():
+        rec = store.get(salt_hex)
+        if rec:
+            try:
+                if verify_enc_key(parse_key(rec["key"]), page1):
+                    verified_existing[salt_hex] = rec["key"].lower()
+            except ValueError:
+                pass
+
+    matched_now = {}
+    matched_strategy = {}
+    raw_hits = 0
+    derived_hits = 0
+
+    # 第 1 轮：显式 (salt, key) 对直接验真
+    for salt_hex, key_hex in explicit_pairs:
+        if salt_hex in page1_by_salt and salt_hex not in matched_now:
+            try:
+                kb = parse_key(key_hex)
+            except ValueError:
+                continue
+            if verify_enc_key(kb, page1_by_salt[salt_hex]):
+                matched_now[salt_hex] = key_hex
+                matched_strategy[salt_hex] = "manual_raw"
+                raw_hits += 1
+
+    # 第 2 轮：64 位候选作为 raw key 逐库验真（微秒级）
+    if candidates:
+        cand_bytes = [(c, bytes.fromhex(c)) for c in candidates]
+        for salt_hex, page1 in page1_by_salt.items():
+            if salt_hex in matched_now:
+                continue
+            for c_hex, c_raw in cand_bytes:
+                if verify_enc_key(c_raw, page1):
+                    matched_now[salt_hex] = c_hex
+                    matched_strategy[salt_hex] = "manual_raw"
+                    raw_hits += 1
+                    break
+
+    # 第 3 轮：对仍未命中的库，用 64 位候选作为微信 4.x 32 字节 passphrase 派生验真
+    # 不跳过 verified_existing，确保用户重复粘贴同一把有效主密钥时也能正常通过校验并触发解密
+    remaining = [s for s in page1_by_salt if s not in matched_now]
+    if remaining and candidates:
+        # 优先把 sns.db 对应的 salt 放在探测队列最前面
+        def _is_sns(s):
+            return any("sns" in rel.lower() for rel in salt_to_dbs.get(s, []))
+
+        remaining.sort(key=lambda s: (not _is_sns(s), s))
+        probe_salts = remaining[:3] if len(candidates) > 2 else remaining
+
+        def _try_derive(pass_bytes: bytes, label: str) -> int:
+            nonlocal derived_hits
+            hit_here = 0
+            # 先快速探测代表库
+            probed_hit = False
+            for s_hex in probe_salts:
+                if s_hex in matched_now:
+                    continue
+                dk = hashlib.pbkdf2_hmac(
+                    _MANUAL_PBKDF2_DIGEST,
+                    pass_bytes,
+                    bytes.fromhex(s_hex),
+                    _MANUAL_PBKDF2_ITERATIONS,
+                    dklen=_MANUAL_PBKDF2_DKLEN,
+                )
+                if verify_enc_key(dk, page1_by_salt[s_hex]):
+                    matched_now[s_hex] = dk.hex()
+                    matched_strategy[s_hex] = label
+                    derived_hits += 1
+                    hit_here += 1
+                    probed_hit = True
+            if not probed_hit:
+                return 0
+            # 探测命中后，派生全部剩余未命中的数据库
+            for s_hex in remaining:
+                if s_hex in matched_now:
+                    continue
+                dk = hashlib.pbkdf2_hmac(
+                    _MANUAL_PBKDF2_DIGEST,
+                    pass_bytes,
+                    bytes.fromhex(s_hex),
+                    _MANUAL_PBKDF2_ITERATIONS,
+                    dklen=_MANUAL_PBKDF2_DKLEN,
+                )
+                if verify_enc_key(dk, page1_by_salt[s_hex]):
+                    matched_now[s_hex] = dk.hex()
+                    matched_strategy[s_hex] = label
+                    derived_hits += 1
+                    hit_here += 1
+            return hit_here
+
+        for c_hex in candidates:
+            if len(matched_now) >= len(page1_by_salt):
+                break
+            hits = _try_derive(bytes.fromhex(c_hex), "manual_passphrase")
+            if hits == 0 and len(candidates) <= 3:
+                # 兼容少数工具把 64 字符 ASCII hex 本身当作 passphrase 的情况
+                _try_derive(c_hex.encode("utf-8"), "manual_passphrase_utf8")
+
+    # 仅将通过 HMAC 验真的密钥写入本地密钥库
+    newly_added = 0
+    if matched_now:
+        for salt_hex, key_hex in matched_now.items():
+            if salt_hex not in verified_existing:
+                newly_added += 1
+            keystore.insert(store, salt_hex, key_hex, matched_strategy.get(salt_hex, "manual"))
+        keystore.save(store)
+
+    all_verified = set(verified_existing.keys()) | set(matched_now.keys())
+    sns_matched = any(
+        any("sns" in rel.lower() for rel in salt_to_dbs.get(s, []))
+        for s in all_verified
+    )
+
+    _slog.info(
+        "keystore",
+        f"[manual] 手动导入密钥完成: 命中={len(matched_now)} (raw={raw_hits}, derived={derived_hits}), "
+        f"总覆盖={len(all_verified)}/{len(page1_by_salt)}, sns={sns_matched}",
+    )
+
+    if not matched_now:
+        return {
+            "ok": False,
+            "total_salts": len(page1_by_salt),
+            "verified": len(all_verified),
+            "already_cached": len(verified_existing),
+            "sns_matched": sns_matched,
+            "error": (
+                f"提供的密钥未通过任何数据库的校验（共检测 {len(page1_by_salt)} 个数据库）。"
+                "请确认该密钥属于当前选中的微信账号，且为 64 位十六进制主密钥/单库密钥或完整 JSON。"
+            ),
+        }
+
+    mode_desc = (
+        "主密钥派生" if (derived_hits and not raw_hits)
+        else "单库原始密钥" if (raw_hits and not derived_hits)
+        else "混合模式"
+    )
+    return {
+        "ok": True,
+        "total_salts": len(page1_by_salt),
+        "verified": len(all_verified),
+        "newly_matched": len(matched_now),
+        "newly_added": newly_added,
+        "already_cached": len(verified_existing),
+        "raw_matched": raw_hits,
+        "derived_matched": derived_hits,
+        "mode_used": mode_desc,
+        "sns_matched": sns_matched,
+        "message": (
+            f"验证通过并已保存（{mode_desc}）：已覆盖 {len(all_verified)}/{len(page1_by_salt)} 个数据库"
+            + ("，含朋友圈库 sns.db (已匹配)" if sns_matched else "，暂未匹配到朋友圈库 sns.db")
+        ),
+    }

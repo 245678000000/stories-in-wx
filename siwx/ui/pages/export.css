@@ -82,11 +82,12 @@
   border: 1px solid var(--danger); border-radius: 999px; padding: 0 6px;
   text-decoration: none; opacity: 1; vertical-align: 1px;
 }
-/* 公众号折叠分组头（与聊天页 .sess-group 同交互） */
+/* 折叠分组头（与聊天页 .sess-group 同交互） */
 .e-sess.e-grp { background: var(--card-alt); }
 .e-sess.e-grp:hover { background: var(--card-alt); }
 .e-sess.e-grp .name::before { content: '▸ '; color: var(--muted); }
 .e-sess.e-grp.open .name::before { content: '▾ '; }
+.e-sess.e-sub { padding-left: 30px; background: color-mix(in srgb, var(--card-alt) 42%, var(--card)); }
 .e-side { display: flex; flex-direction: column; gap: 14px; min-width: 0; min-height: 0; overflow-y: auto; }
 .f-grid2 { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px; }
 .f-grid2 label { font-size: 12px; color: var(--muted); font-weight: 700; display: flex; flex-direction: column; gap: 6px; }

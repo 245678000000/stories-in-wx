@@ -213,13 +213,20 @@ const store = Vue.reactive({
   modal: { visible: false, post: null, error: '' },
   meAvaOk: false,
 
-  exportFmt: 'json',
+  exportFmt: 'html',
+  exportScope: 'all',        // all | selected（指定特定联系人）
+  exportUsers: [],           // 指定导出的联系人 username 数组
+  exportUserQuery: '',
   exportMedia: false,
+  exportImages: true,
+  exportVideos: true,
+  exportLivePhotos: true,
   exportConc: 5,
   exportState: 'idle',     // idle | running | ok | error
   exportProgress: '',
   exportResult: null,
   exportError: '',
+  hasLiveUpdate: false,
 });
 
 const friendMap = Vue.computed(() => {
@@ -323,7 +330,12 @@ function onMediaErrorEl(el, isVideo) {
 
 const SnsAva = {
   name: 'sns-ava',
-  props: { username: { type: String, default: '' }, display: { type: String, default: '' } },
+  props: {
+    username: { type: String, default: '' },
+    display: { type: String, default: '' },
+    // 可选尺寸兜底：避免某些容器缺少 CSS 规则或样式未刷新时原图撑爆布局
+    size: { type: Number, default: 0 },
+  },
   computed: {
     f() { return friendMap.value.get(this.username); },
     initial() {
@@ -331,10 +343,23 @@ const SnsAva = {
     },
     hasAvatar() { return !!(this.f && this.f.has_avatar); },
     src() { return avaUrl(this.username); },
+    boxStyle() {
+      if (!this.size) return null;
+      const px = `${this.size}px`;
+      return {
+        width: px, height: px, minWidth: px, maxWidth: px,
+        borderRadius: '6px', flex: 'none', overflow: 'hidden', position: 'relative',
+        display: 'inline-flex', alignItems: 'center', justifyContent: 'center',
+        background: 'var(--wx-badge, #8c939d)', color: '#fff',
+        fontSize: `${Math.max(11, Math.round(this.size * 0.4))}px`, fontWeight: '700',
+      };
+    },
   },
   template: `
-    <span class="ava"><span>{{ initial }}</span>
-      <img v-if="hasAvatar" :src="src" alt="" loading="lazy" @error="$event.target.remove()">
+    <span class="ava" :style="boxStyle"><span>{{ initial }}</span>
+      <img v-if="hasAvatar" :src="src" alt="" loading="lazy"
+           style="position:absolute;inset:0;width:100%;height:100%;object-fit:cover;display:block"
+           @error="$event.target.remove()">
     </span>`,
 };
 
@@ -456,11 +481,27 @@ const SnsPost = {
      *  与聊天页消息右键菜单同一套交互）；锚点右对齐贴住按钮。 */
     openOpsMenu(ev) {
       const r = ev.currentTarget.getBoundingClientRect();
-      openMenu([
+      const authorUn = this.post.user_name || this.post.username || '';
+      const authorNm = this.display || authorUn || 'TA';
+      const items = [
         { label: '查看详情', onClick: () => this.openDetail() },
         { label: '复制文字', onClick: () => this.copyText_() },
         { label: '复制动态 ID', onClick: () => this.copyId() },
-      ], r.right, r.bottom + 4, { align: 'right' });
+      ];
+      if (authorUn) {
+        items.push({
+          label: `导出「${authorNm.slice(0, 10)}」的全部朋友圈`,
+          onClick: () => {
+            store.exportScope = 'selected';
+            store.exportUsers = [authorUn];
+            store.exportUserQuery = '';
+            store.pops.range = store.pops.user = false;
+            store.pops.export = true;
+            window.scrollTo({ top: 0, behavior: 'smooth' });
+          },
+        });
+      }
+      openMenu(items, r.right, r.bottom + 4, { align: 'right' });
     },
   },
   template: `
@@ -614,6 +655,12 @@ const SnsPage = {
     sortedFriends() {
       return sortFriends(store.friends.filter(f => matchFriend(f, store.userQuery)), store.userSort);
     },
+    exportFilteredFriends() {
+      return sortFriends(
+        store.friends.filter(f => matchFriend(f, store.exportUserQuery)),
+        'count-desc',
+      );
+    },
     userHint() {
       if (!store.friends.length) return store.friendsLoaded ? '' : '加载中…';
       return `共 ${store.friends.length} 位发布者${store.userQuery ? ` · 匹配 ${this.sortedFriends.length}` : ''}`;
@@ -621,7 +668,17 @@ const SnsPage = {
     exportScopeText() {
       const parts = [];
       parts.push(`时间：${store.rangeKey === 'all' ? '全部' : store.rangeLabel}`);
-      parts.push(`发布者：${store.username ? this.userLabel : '全部'}`);
+      if (store.exportScope === 'selected') {
+        if (!store.exportUsers.length) {
+          parts.push('发布者：请先勾选至少 1 位联系人');
+        } else {
+          const names = store.exportUsers.slice(0, 3).map(u => this.friendDisplay(u)).join('、');
+          const more = store.exportUsers.length > 3 ? ` 等 ${store.exportUsers.length} 人` : '';
+          parts.push(`发布者：${names}${more}`);
+        }
+      } else {
+        parts.push('发布者：全部');
+      }
       if (store.keyword) parts.push(`关键词：${store.keyword}`);
       return '导出范围 —— ' + parts.join(' · ');
     },
@@ -657,8 +714,38 @@ const SnsPage = {
       const show = !store.pops[id];
       store.pops.range = store.pops.user = store.pops.export = false;
       store.pops[id] = show;
-      if (show && id === 'user') this.ensureFriends();
+      if (show && (id === 'user' || id === 'export')) this.ensureFriends();
+      if (show && id === 'export') {
+        // 如果当前列表已经筛选了某位特定发布者，打开导出弹窗时自动带入选中
+        if (store.username && !store.exportUsers.length) {
+          store.exportScope = 'selected';
+          store.exportUsers = [store.username];
+        }
+      }
       if (show && id === 'range') this.openRange();
+    },
+    friendDisplay(u) {
+      const f = friendMap.value.get(u);
+      return (f && f.display) || u;
+    },
+    switchExportSelected() {
+      store.exportScope = 'selected';
+      this.ensureFriends();
+    },
+    toggleExportUser(u) {
+      const idx = store.exportUsers.indexOf(u);
+      if (idx >= 0) store.exportUsers.splice(idx, 1);
+      else store.exportUsers.push(u);
+    },
+    selectOnlyMeForExport() {
+      const clean = store.account.replace(/_[0-9a-f]{4}$/i, '');
+      const me = store.friends.find(f => f.username === store.account || f.username === clean);
+      if (me) {
+        store.exportScope = 'selected';
+        store.exportUsers = [me.username];
+      } else {
+        toast('好友列表中暂未找到本人发布的朋友圈记录', true);
+      }
     },
     describeRange(start, end) {
       // 日期走 SX.fmtDate（YYYY-MM-DD）：原页内自拼不补零的 YYYY/M/D，
@@ -789,7 +876,46 @@ const SnsPage = {
       }
     },
     loadMore() { this.load(false); },
-    refresh() {
+    async refresh() {
+      if (store.syncing) return;
+      store.syncing = true;
+      toast('正在同步最新朋友圈数据…');
+      try {
+        const r = await fetch('/api/run', {
+          method: 'POST', headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ mode: 'sync', export_opts: { account: store.account } }),
+        });
+        if (r.ok) {
+          let failStreak = 0;
+          while (true) {
+            await new Promise(res => setTimeout(res, 600));
+            try {
+              const job = await (await fetch('/api/job')).json();
+              failStreak = 0;
+              if (!job.running) {
+                if (job.error) toast('增量同步失败：' + job.error, true);
+                break;
+              }
+            } catch (_) {
+              if (++failStreak >= 5) break;
+            }
+          }
+        }
+      } catch (_) {
+        // 同步接口异常时仍继续刷新当前已解密列表
+      } finally {
+        store.syncing = false;
+      }
+      store.hasLiveUpdate = false;
+      store.friendsLoaded = false;
+      this.ensureFriends(true);
+      this.load(true);
+      fetchJSON('/api/live-sync/status').then(st => {
+        if (st) _snsLiveRev = Number(st.sns_rev || 0);
+      }).catch(() => {});
+    },
+    applyLiveUpdate() {
+      store.hasLiveUpdate = false;
       store.friendsLoaded = false;
       this.ensureFriends(true);
       this.load(true);
@@ -806,6 +932,10 @@ const SnsPage = {
 
     /* ── 导出 ── */
     async doExport() {
+      if (store.exportScope === 'selected' && !store.exportUsers.length) {
+        toast('请先勾选至少 1 位联系人', true);
+        return;
+      }
       if (store.exportMedia && !window.confirm('下载媒体会逐张访问 CDN，可能耗时较久，确定继续？')) return;
       // 手输并发不受 min/max 属性拦截，这里统一钳制
       store.exportConc = Math.min(16, Math.max(1, Number(store.exportConc) || 5));
@@ -814,11 +944,15 @@ const SnsPage = {
       store.exportError = '';
       store.exportResult = null;
       try {
+        const selectedUsers = store.exportScope === 'selected' ? store.exportUsers.slice() : null;
         const body = {
           account: store.account, format: store.exportFmt, media: store.exportMedia,
+          images: store.exportImages,
+          videos: store.exportVideos,
+          livephotos: store.exportLivePhotos,
           concurrency: Number(store.exportConc) || 5,
           keyword: store.keyword || undefined,
-          username: store.username || undefined,
+          usernames: selectedUsers && selectedUsers.length ? selectedUsers : undefined,
           start: store.start || undefined,
           end: store.end || undefined,
         };
@@ -962,11 +1096,63 @@ export async function init(view) {
     }, { rootMargin: '240px' });
     _io.observe(moreBtn);
   }
+
+  // 后台实时同步感知：仅在 sns_rev 递增时提示，不打断当前浏览位置
+  startSnsLiveSync();
 }
 
 let vm = null;
+let _snsLiveTimer = null;
+let _snsLiveRev = -1;
+let _snsLiveVis = null;
+
+function _handleSnsLiveStatus(st, isInit) {
+  if (!st || !vm) return;
+  const rev = Number(st.sns_rev || 0);
+  if (isInit || _snsLiveRev < 0) {
+    _snsLiveRev = rev;
+    return;
+  }
+  if (rev > _snsLiveRev) {
+    _snsLiveRev = rev;
+    store.hasLiveUpdate = true;
+  }
+}
+
+function startSnsLiveSync() {
+  stopSnsLiveSync();
+  _snsLiveRev = -1;
+  store.hasLiveUpdate = false;
+  fetchJSON('/api/live-sync/status')
+    .then(st => _handleSnsLiveStatus(st, true))
+    .catch(() => {});
+  _snsLiveTimer = setInterval(() => {
+    if (document.hidden || !vm) return;
+    fetchJSON('/api/live-sync/status')
+      .then(st => _handleSnsLiveStatus(st, false))
+      .catch(() => {});
+  }, 4000);
+  _snsLiveVis = () => {
+    if (document.hidden || !vm) return;
+    fetch('/api/live-sync/poke', { method: 'POST' })
+      .then(r => (r.ok ? r.json() : null))
+      .then(st => _handleSnsLiveStatus(st, false))
+      .catch(() => {});
+  };
+  document.addEventListener('visibilitychange', _snsLiveVis);
+}
+
+function stopSnsLiveSync() {
+  if (_snsLiveTimer) { clearInterval(_snsLiveTimer); _snsLiveTimer = null; }
+  if (_snsLiveVis) {
+    document.removeEventListener('visibilitychange', _snsLiveVis);
+    _snsLiveVis = null;
+  }
+}
 
 export function destroy() {
+  stopSnsLiveSync();
+  store.hasLiveUpdate = false;
   if (_pollTimer) { clearInterval(_pollTimer); _pollTimer = null; }
   if (_io) { _io.disconnect(); _io = null; }
   if (_docClick) { document.removeEventListener('click', _docClick); _docClick = null; }

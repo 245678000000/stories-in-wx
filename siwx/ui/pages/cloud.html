@@ -1,0 +1,382 @@
+<div class="cl-page" v-cloak>
+  <!-- 顶部英雄总控台 -->
+  <header class="cl-hero">
+    <div class="cl-hero-left">
+      <div class="cl-eyebrow">CLOUD SYNC HUB · 多云盘增量备份与端到端加密</div>
+      <h1>云端同步中心</h1>
+      <p>一键浏览器登录 Google Drive，或同时对接 123 云盘 / Alist / Cloudflare R2 及本机 iCloud、OneDrive、Dropbox，随时一键推送不丢失。</p>
+      <div class="cl-status-pills">
+        <span class="cl-pill" :class="state.rclone.installed ? 'ok' : 'warn'">
+          <i class="cl-dot"></i>
+          {{ state.rclone.installed ? (state.rclone.version || 'rclone 已就绪') : '未检测到 rclone（仍可用本机云盘）' }}
+        </span>
+        <span class="cl-pill" :class="activeProxyText ? 'ok' : ''">
+          <i class="cl-dot"></i>
+          {{ activeProxyText ? `已启用代理 ${activeProxyText}` : '直连网络（未检测到系统代理）' }}
+        </span>
+        <span class="cl-pill">
+          已启用 {{ enabledTargetsCount }} / {{ state.targets.length }} 个云盘目标
+        </span>
+      </div>
+    </div>
+
+    <div class="cl-hero-right">
+      <button type="button" class="cl-btn" @click="openAddModal('oauth')">＋ 添加云盘</button>
+      <button v-if="sync.running" type="button" class="cl-btn cl-btn-danger cl-btn-lg" @click="cancelSync">
+        ■ 停止同步 ({{ sync.progress }}%)
+      </button>
+      <button v-else type="button" class="cl-btn cl-btn-primary cl-btn-lg"
+              :disabled="!enabledTargetsCount" @click="startSync()">
+        ☁️ 一键推送至已选云盘
+      </button>
+    </div>
+  </header>
+
+  <!-- 实时同步进度横幅（同步运行中或刚完成时突出展示） -->
+  <section v-if="sync.running || sync.finished_at" class="cl-progress-banner"
+           :class="{ running: sync.running, ok: !sync.running && sync.ok, err: !sync.running && !sync.ok && sync.error }">
+    <div class="cl-prog-head">
+      <strong>
+        <template v-if="sync.running">⚡ 正在同步：{{ sync.stage }}</template>
+        <template v-else-if="sync.ok">✓ {{ sync.stage }}</template>
+        <template v-else>✗ {{ sync.error || sync.stage }}</template>
+      </strong>
+      <span class="cl-prog-pct">{{ sync.progress }}%</span>
+    </div>
+    <div class="cl-bar-track"><div class="cl-bar-fill" :style="{ width: sync.progress + '%' }"></div></div>
+  </section>
+
+  <!-- 已连接云盘目标墙 -->
+  <section class="cl-section">
+    <div class="cl-sec-head">
+      <div>
+        <h2>我的云盘目标</h2>
+        <span>勾选启用的云盘会参与右上角「一键推送」，也可点击卡片单独同步某一个</span>
+      </div>
+      <button type="button" class="cl-btn cl-btn-sm" @click="openAddModal('oauth')">＋ 新增目标</button>
+    </div>
+
+    <!-- 空态：三种极速起步卡片 -->
+    <div v-if="!state.targets.length" class="cl-quick-grid">
+      <button type="button" class="cl-quick-card primary" @click="quickConnectDrive">
+        <div class="cl-quick-badge">最推荐</div>
+        <div class="cl-quick-ico">🌐</div>
+        <h3>一键登录 Google Drive</h3>
+        <p>自动通过本机代理唤起浏览器登录 Google 账号，授权长期有效，不需要自己去 Google Cloud 申请开发者密钥。</p>
+        <span class="cl-quick-cta">立即连接 Google Drive →</span>
+      </button>
+
+      <button type="button" class="cl-quick-card" @click="openAddModal('protocol')">
+        <div class="cl-quick-ico">🔗</div>
+        <h3>123 云盘 / Alist (百度) / R2</h3>
+        <p>支持 123 云盘 WebDAV、坚果云、Alist 挂载百度/夸克网盘，以及 Cloudflare R2 / 阿里云 OSS 对象存储。</p>
+        <span class="cl-quick-cta">填写协议连接 →</span>
+      </button>
+
+      <button type="button" class="cl-quick-card" @click="openAddModal('local')">
+        <div class="cl-quick-ico">📁</div>
+        <h3>本机云盘同步文件夹</h3>
+        <p>
+          零登录、最稳定！已自动发现你电脑里的
+          <b>{{ localCloudSummary }}</b>，一键绑定即可自动后台同步。
+        </p>
+        <span class="cl-quick-cta">一键绑定本机目录 →</span>
+      </button>
+    </div>
+
+    <!-- 已有云盘卡片列表 -->
+    <div v-else class="cl-target-grid">
+      <div v-for="t in state.targets" :key="t.id" class="cl-target-card" :class="{ disabled: !t.enabled }">
+        <div class="cl-tc-top">
+          <div class="cl-tc-icon" :class="providerTone(t.provider)">{{ providerEmoji(t.provider) }}</div>
+          <div class="cl-tc-meta">
+            <div class="cl-tc-name-row">
+              <strong>{{ t.name }}</strong>
+              <span class="cl-proto-pill">{{ providerLabel(t.provider) }}</span>
+            </div>
+            <div class="cl-tc-path mono" :title="t.local_path || t.remote_dir">
+              {{ t.kind === 'local' ? t.local_path : `云端目录：/${t.remote_dir}` }}
+            </div>
+          </div>
+          <label class="cl-switch" title="是否参与「一键推送」">
+            <input type="checkbox" :checked="t.enabled" @change="toggleTarget(t)">
+            <i></i>
+          </label>
+        </div>
+
+        <div class="cl-tc-status">
+          <template v-if="t.last_sync_at">
+            <span class="cl-st-dot" :class="t.last_status === 'ok' ? 'ok' : 'err'"></span>
+            <span>上次同步：{{ formatTime(t.last_sync_at) }} · {{ t.last_summary || (t.last_status === 'ok' ? '成功' : '失败') }}</span>
+          </template>
+          <template v-else>
+            <span class="cl-st-dot"></span>
+            <span>尚未同步过，点击下方即可首次推送</span>
+          </template>
+        </div>
+
+        <div v-if="testResults[t.id]" class="cl-test-line" :class="testResults[t.id].ok ? 'ok' : 'err'">
+          {{ testResults[t.id].detail }}<template v-if="testResults[t.id].ms"> ({{ testResults[t.id].ms }}ms)</template>
+        </div>
+
+        <div class="cl-tc-ops">
+          <button type="button" class="cl-btn cl-btn-primary cl-btn-sm"
+                  :disabled="sync.running" @click="startSync([t.id])">☁️ 立即推送</button>
+          <button type="button" class="cl-btn cl-btn-sm"
+                  :disabled="testingId === t.id" @click="testTarget(t.id)">
+            {{ testingId === t.id ? '检测中…' : '测速 / 查容量' }}
+          </button>
+          <span class="cl-spacer"></span>
+          <button type="button" class="cl-btn-text danger" @click="deleteTarget(t)">移除</button>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- 下半区双栏：左侧同步清单与加密保险箱，右侧实时日志与历史 -->
+  <div class="cl-bottom-grid">
+    <!-- 左卡：同步内容与安全策略 -->
+    <section class="cl-card">
+      <div class="cl-card-h">
+        <h3>同步内容与隐私安全</h3>
+        <span class="cl-safe-tag">🛡️ API 密钥与凭证永不上传</span>
+      </div>
+
+      <div class="cl-checklist">
+        <label class="cl-check-row">
+          <input type="checkbox" v-model="options.sync_self_profile" @change="saveOptions">
+          <div class="cl-check-body">
+            <strong>✦ 我的个人总档案</strong>
+            <span>自动打包最新精美离线 HTML 传记 + ME.md + 档案数据（手机网页可直接打开看）</span>
+          </div>
+          <span class="cl-size-tag">{{ fmtBytes(state.sizes.self_profile_bytes) }}</span>
+        </label>
+
+        <label class="cl-check-row">
+          <input type="checkbox" v-model="options.sync_friend_profiles" @change="saveOptions">
+          <div class="cl-check-body">
+            <strong>🪪 好友人物档案与对话风格 Skill</strong>
+            <span>全部已建档好友的 SKILL.md 与画像记录</span>
+          </div>
+          <span class="cl-size-tag">{{ fmtBytes(state.sizes.friend_profiles_bytes) }}</span>
+        </label>
+
+        <label class="cl-check-row">
+          <input type="checkbox" v-model="options.sync_exports" @change="saveOptions">
+          <div class="cl-check-body">
+            <strong>📦 导出的聊天与朋友圈记录</strong>
+            <span>exports 目录中的 HTML / Markdown / JSON 导出成果与 .siwxpack 加密包</span>
+          </div>
+          <span class="cl-size-tag">{{ fmtBytes(state.sizes.exports_bytes) }}</span>
+        </label>
+
+        <label class="cl-check-row vault" :class="{ on: options.sync_encrypted_db }">
+          <input type="checkbox" v-model="options.sync_encrypted_db" @change="saveOptions">
+          <div class="cl-check-body">
+            <strong>🔐 全量聊天与朋友圈数据库（本地 AES-256 加密保险箱）</strong>
+            <span>上传前使用 scrypt + 逐帧 AES-256-GCM 加密成单文件 .siwxpack，云盘与第三方完全看不到明文；数据库未变动时自动跳过加密秒级复用</span>
+          </div>
+          <span class="cl-size-tag">{{ fmtBytes(state.sizes.output_db_bytes) }}</span>
+        </label>
+
+        <div v-if="options.sync_encrypted_db" class="cl-vault-pw">
+          <label>
+            <span>本地加密口令（至少 8 位 · 仅本次推送驻留内存，绝不上传或明文落盘）</span>
+            <input type="password" v-model="dbPassword" placeholder="请输入至少 8 位加密密码，换新电脑恢复时需用此密码解包">
+          </label>
+        </div>
+      </div>
+
+      <div class="cl-adv-box">
+        <div class="cl-adv-row">
+          <span>同步策略</span>
+          <select class="cl-select" v-model="options.sync_mode" @change="saveOptions">
+            <option value="copy">增量追加覆盖（推荐：不删除云端已有旧文件）</option>
+            <option value="sync">严格镜像（云端与本地完全一致，会清理多余旧文件）</option>
+          </select>
+        </div>
+        <div class="cl-adv-row">
+          <label class="cl-inline-chk">
+            <input type="checkbox" v-model="options.use_system_proxy" @change="saveOptions">
+            <span>自动跟随 macOS 系统代理（连 Google Drive 必备）</span>
+          </label>
+          <input class="cl-proxy-input" v-model.trim="options.custom_proxy"
+                 @blur="saveOptions" placeholder="自定义代理留空，如 http://127.0.0.1:1082">
+        </div>
+      </div>
+    </section>
+
+    <!-- 右卡：实时日志 & 历史记录 -->
+    <section class="cl-card">
+      <div class="cl-card-h">
+        <h3>同步日志与历史记录</h3>
+        <div class="cl-seg">
+          <button type="button" :class="{ on: rightTab === 'logs' }" @click="rightTab = 'logs'">实时日志</button>
+          <button type="button" :class="{ on: rightTab === 'history' }" @click="rightTab = 'history'">
+            同步历史 ({{ state.history.length }})
+          </button>
+        </div>
+      </div>
+
+      <div v-if="rightTab === 'logs'" class="cl-log-box" ref="logBox">
+        <div v-if="!sync.logs.length" class="cl-empty-sm">点击「一键推送」后，这里会实时展示加密进度与云盘传输速度。</div>
+        <div v-else v-for="(ln, i) in sync.logs" :key="i" class="cl-log-line">{{ ln }}</div>
+      </div>
+
+      <div v-else class="cl-history-list">
+        <div v-if="!state.history.length" class="cl-empty-sm">还没有同步历史记录</div>
+        <div v-else v-for="(h, i) in state.history" :key="i" class="cl-hist-row">
+          <span class="cl-st-dot" :class="h.ok ? 'ok' : 'err'"></span>
+          <div class="cl-hist-main">
+            <strong>{{ (h.targets || []).join('、') || '云盘同步' }}</strong>
+            <span>{{ h.detail }}</span>
+          </div>
+          <span class="cl-hist-time">{{ formatTime(h.ts) }}</span>
+        </div>
+      </div>
+    </section>
+  </div>
+
+  <!-- ══ 添加云盘向导弹窗 ══ -->
+  <div class="cl-modal-mask" v-if="addModal.open" @click.self="closeAddModal">
+    <div class="cl-modal" role="dialog" aria-modal="true" aria-label="添加云盘同步目标">
+      <div class="cl-modal-head">
+        <div>
+          <h3>添加云盘同步目标</h3>
+          <p>支持 Google Drive 一键浏览器登录、WebDAV / S3 协议直连，或直接绑定本机云盘文件夹</p>
+        </div>
+        <button type="button" class="cl-icon-x" @click="closeAddModal" aria-label="关闭">✕</button>
+      </div>
+
+      <div class="cl-modal-tabs">
+        <button type="button" :class="{ on: addModal.tab === 'oauth' }" @click="addModal.tab = 'oauth'">
+          🌐 一键浏览器登录
+        </button>
+        <button type="button" :class="{ on: addModal.tab === 'protocol' }" @click="addModal.tab = 'protocol'">
+          🔗 123 云盘 / WebDAV / R2
+        </button>
+        <button type="button" :class="{ on: addModal.tab === 'local' }" @click="addModal.tab = 'local'">
+          📁 本机云盘文件夹 ({{ state.local_clouds.length }})
+        </button>
+      </div>
+
+      <div class="cl-modal-body">
+        <!-- Tab 1: OAuth 一键登录 -->
+        <div v-if="addModal.tab === 'oauth'" class="cl-tab-sec">
+          <div class="cl-oauth-picks">
+            <button type="button" class="cl-pick-card" :class="{ on: oauthForm.provider === 'drive' }"
+                    @click="selectOAuthProvider('drive', 'Google Drive')">
+              <span class="cl-pick-ico">🌐</span>
+              <strong>Google Drive</strong>
+              <span>最推荐 · 长期有效</span>
+            </button>
+            <button type="button" class="cl-pick-card" :class="{ on: oauthForm.provider === 'onedrive' }"
+                    @click="selectOAuthProvider('onedrive', 'OneDrive')">
+              <span class="cl-pick-ico">☁️</span>
+              <strong>OneDrive</strong>
+              <span>微软云盘直连</span>
+            </button>
+            <button type="button" class="cl-pick-card" :class="{ on: oauthForm.provider === 'dropbox' }"
+                    @click="selectOAuthProvider('dropbox', 'Dropbox')">
+              <span class="cl-pick-ico">📦</span>
+              <strong>Dropbox</strong>
+              <span>海外高速同步</span>
+            </button>
+          </div>
+
+          <div class="cl-form-grid">
+            <label><span>显示名称</span><input v-model.trim="oauthForm.name" placeholder="Google Drive"></label>
+            <label><span>云端备份文件夹名</span><input v-model.trim="oauthForm.remote_dir" placeholder="微信记忆备份"></label>
+          </div>
+
+          <div v-if="auth.status === 'waiting'" class="cl-auth-wait">
+            <div class="cl-wait-row">
+              <span class="cl-spinner"></span>
+              <strong>{{ auth.message }}</strong>
+            </div>
+            <p v-if="auth.auth_url">
+              若浏览器未自动打开，可点击手动打开授权页：
+              <a :href="auth.auth_url" target="_blank" rel="noreferrer">{{ auth.auth_url }}</a>
+            </p>
+            <button type="button" class="cl-btn cl-btn-sm" @click="cancelOAuth">取消登录</button>
+          </div>
+          <div v-else-if="auth.status === 'error'" class="cl-err-box">{{ auth.message }}</div>
+
+          <div class="cl-modal-actions">
+            <button type="button" class="cl-btn cl-btn-primary"
+                    :disabled="!state.rclone.installed || auth.status === 'waiting'"
+                    @click="startOAuth">
+              {{ auth.status === 'waiting' ? '等待浏览器完成授权…' : `🌐 打开浏览器登录 ${oauthForm.name || 'Google Drive'}` }}
+            </button>
+          </div>
+        </div>
+
+        <!-- Tab 2: WebDAV / S3 协议直连 -->
+        <div v-else-if="addModal.tab === 'protocol'" class="cl-tab-sec">
+          <div class="cl-preset-row">
+            <button type="button" class="cl-preset-chip" :class="{ on: protoType === 'webdav' && webdavPreset === '123' }"
+                    @click="applyProtoPreset('123')">123 云盘 (WebDAV)</button>
+            <button type="button" class="cl-preset-chip" :class="{ on: protoType === 'webdav' && webdavPreset === 'alist' }"
+                    @click="applyProtoPreset('alist')">Alist / 百度·夸克 (WebDAV)</button>
+            <button type="button" class="cl-preset-chip" :class="{ on: protoType === 'webdav' && webdavPreset === 'jianguoyun' }"
+                    @click="applyProtoPreset('jianguoyun')">坚果云 (WebDAV)</button>
+            <button type="button" class="cl-preset-chip" :class="{ on: protoType === 's3' && s3Preset === 'r2' }"
+                    @click="applyProtoPreset('r2')">Cloudflare R2 (免费 10GB)</button>
+            <button type="button" class="cl-preset-chip" :class="{ on: protoType === 's3' && s3Preset === 'oss' }"
+                    @click="applyProtoPreset('oss')">阿里云 OSS / S3</button>
+          </div>
+
+          <div v-if="protoType === 'webdav'" class="cl-form-grid">
+            <label><span>渠道名称</span><input v-model.trim="webdavForm.name" placeholder="例如：123 云盘"></label>
+            <label><span>云端目录名</span><input v-model.trim="webdavForm.remote_dir" placeholder="微信记忆备份"></label>
+            <label class="full"><span>WebDAV 服务器地址</span><input v-model.trim="webdavForm.url" placeholder="https://webdav.123pan.cn/webdav"></label>
+            <label><span>账号 / 用户名</span><input v-model.trim="webdavForm.user" placeholder="云盘账号或邮箱"></label>
+            <label><span>应用密码 / 授权码</span><input type="password" v-model.trim="webdavForm.password" placeholder="在云盘设置中生成的 WebDAV 专用密码"></label>
+          </div>
+
+          <div v-else class="cl-form-grid">
+            <label><span>渠道名称</span><input v-model.trim="s3Form.name" placeholder="Cloudflare R2"></label>
+            <label><span>存储桶 Bucket</span><input v-model.trim="s3Form.bucket" placeholder="wechat-backup"></label>
+            <label class="full"><span>Endpoint 地址</span><input v-model.trim="s3Form.endpoint" placeholder="https://<account_id>.r2.cloudflarestorage.com"></label>
+            <label><span>Access Key ID</span><input v-model.trim="s3Form.access_key_id"></label>
+            <label><span>Secret Access Key</span><input type="password" v-model.trim="s3Form.secret_access_key"></label>
+            <label><span>区域 Region</span><input v-model.trim="s3Form.region" placeholder="auto"></label>
+            <label><span>桶内目录名</span><input v-model.trim="s3Form.remote_dir" placeholder="微信记忆备份"></label>
+          </div>
+
+          <div class="cl-modal-actions">
+            <button type="button" class="cl-btn cl-btn-primary" :disabled="!state.rclone.installed || savingTarget"
+                    @click="saveProtocolTarget">
+              {{ savingTarget ? '保存中…' : '保存并添加云盘' }}
+            </button>
+          </div>
+        </div>
+
+        <!-- Tab 3: 本机云盘文件夹 -->
+        <div v-else class="cl-tab-sec">
+          <div v-if="state.local_clouds.length" class="cl-local-list">
+            <div class="cl-sub-hint">已自动发现你电脑上的云盘同步文件夹，点击即可一键绑定：</div>
+            <div v-for="lc in state.local_clouds" :key="lc.path" class="cl-local-row">
+              <div>
+                <strong>{{ lc.label }}</strong>
+                <div class="mono cl-tc-path">{{ lc.path }}</div>
+              </div>
+              <button type="button" class="cl-btn cl-btn-primary cl-btn-sm" @click="quickAddLocal(lc)">一键绑定</button>
+            </div>
+          </div>
+
+          <div class="cl-form-grid" style="margin-top:12px">
+            <label><span>自定义名称</span><input v-model.trim="localForm.name" placeholder="例如：移动硬盘 / Google Drive 本地盘"></label>
+            <label class="full"><span>本机完整文件夹路径</span><input v-model.trim="localForm.local_path" placeholder="~/Library/CloudStorage/GoogleDrive-xxx/My Drive/微信记忆备份"></label>
+          </div>
+
+          <div class="cl-modal-actions">
+            <button type="button" class="cl-btn cl-btn-primary" :disabled="savingTarget" @click="saveCustomLocal">
+              添加自定义本地目录
+            </button>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+</div>

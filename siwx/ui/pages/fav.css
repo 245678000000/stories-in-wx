@@ -1,0 +1,140 @@
+/* 微信收藏浏览页 —— 保持温暖编辑风与全局设计 token */
+@import url('./shared.css');
+
+.fav-page {
+  max-width: 980px;
+  margin: 0 auto;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+.fav-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  background: var(--card);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-lg);
+  padding: 16px 20px;
+  box-shadow: var(--shadow-sm);
+}
+.fav-head h2 { margin: 0; font-size: 18px; color: var(--text); }
+.fav-head p { margin: 4px 0 0; font-size: 12.5px; color: var(--muted); }
+.fav-export-ops { display: flex; gap: 8px; flex-wrap: wrap; }
+
+.fav-bar {
+  background: var(--card);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-lg);
+  padding: 14px 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+#fav-q {
+  width: 100%;
+  padding: 9px 12px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  background: var(--card-alt);
+  color: var(--text);
+  font-size: 13.5px;
+  outline: none;
+}
+#fav-q:focus { border-color: var(--accent); background: var(--card); }
+
+.fav-chips, .fav-tags { display: flex; flex-wrap: wrap; gap: 6px; }
+.fav-tags.hidden { display: none; }
+.fav-chip {
+  border: 1px solid var(--line);
+  background: var(--card-alt);
+  color: var(--muted);
+  border-radius: 999px;
+  padding: 4px 12px;
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: all .14s ease;
+}
+.fav-chip:hover { border-color: var(--accent-line); color: var(--accent-fg); }
+.fav-chip.on { background: var(--accent-soft); border-color: var(--accent); color: var(--accent-fg); }
+
+.fav-list { display: flex; flex-direction: column; gap: 10px; }
+.fav-empty {
+  text-align: center;
+  padding: 48px 20px;
+  color: var(--muted);
+  background: var(--card);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-lg);
+  font-size: 13.5px;
+  line-height: 1.7;
+}
+.fav-card {
+  background: var(--card);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-lg);
+  padding: 15px 18px;
+  box-shadow: var(--shadow-sm);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.fav-card-top {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  font-size: 12px;
+  color: var(--muted);
+}
+.fav-kind {
+  padding: 2px 9px;
+  border-radius: 999px;
+  background: var(--accent-soft);
+  color: var(--accent-fg);
+  border: 1px solid var(--accent-line);
+  font-weight: 700;
+  font-size: 11.5px;
+}
+.fav-star { color: #e5a00d; font-weight: 700; }
+.fav-tm { margin-left: auto; color: var(--faint); font-variant-numeric: tabular-nums; }
+.fav-title { font-size: 15px; font-weight: 700; color: var(--text); word-break: break-word; }
+.fav-desc {
+  font-size: 13.5px;
+  color: var(--text);
+  line-height: 1.65;
+  white-space: pre-wrap;
+  word-break: break-word;
+  margin: 0;
+}
+.fav-link {
+  font-size: 12.5px;
+  color: var(--accent-fg);
+  text-decoration: none;
+  word-break: break-all;
+}
+.fav-link:hover { text-decoration: underline; }
+.fav-att-list { display: flex; flex-wrap: wrap; gap: 6px; }
+.fav-att {
+  padding: 3px 9px;
+  border-radius: 6px;
+  background: var(--card-alt);
+  border: 1px solid var(--line-soft);
+  font-size: 11.5px;
+  color: var(--muted);
+}
+.fav-card-foot { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.fav-copy-btn {
+  margin-left: auto;
+  border: 1px solid var(--line);
+  background: var(--card);
+  color: var(--muted);
+  border-radius: var(--radius-sm);
+  padding: 4px 10px;
+  font-size: 11.5px;
+  cursor: pointer;
+}
+.fav-copy-btn:hover { border-color: var(--accent-line); color: var(--accent-fg); background: var(--accent-soft); }

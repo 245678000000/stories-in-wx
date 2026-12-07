@@ -14,6 +14,8 @@ function gone() { return !document.getElementById('b-entry'); }
 let account = null;
 let sessions = [];
 let selected = new Set();
+let foldedOpen = false;
+let officialOpen = false;
 let startPick = null;
 let endPick = null;
 let pollTimer = null;
@@ -89,13 +91,14 @@ function match(s, kw) {
     || (s.username || '').toLowerCase().includes(k);
 }
 
-function renderSessions() {
-  const kw = el('e-search').value;
-  const list = sessions.filter(s => match(s, kw));
-  el('e-sessions').innerHTML = list.length ? list.map(s => {
-    const initials = (s.display || s.username || '?').slice(0, 2).toUpperCase();
-    return `
-    <label class="e-sess ${selected.has(s.username) ? 'sel' : ''}">
+function isOfficial(s) {
+  return !!(s && (s.is_official || s.kind === 'official' || /^gh_/.test(s.username || '')));
+}
+
+function sessionRowHtml(s, extra = '') {
+  const initials = (s.display || s.username || '?').slice(0, 2).toUpperCase();
+  return `
+    <label class="e-sess ${selected.has(s.username) ? 'sel' : ''}${extra ? ' ' + extra : ''}">
       <input type="checkbox" data-u="${esc(s.username)}" ${selected.has(s.username) ? 'checked' : ''}>
       <div class="ava"><span>${esc(initials)}</span>${avatarImg(s.username)}</div>
       <div class="e-body">
@@ -104,7 +107,59 @@ function renderSessions() {
       </div>
       <span class="tm">${fmtListTs(s.last_time)}</span>
     </label>`;
-  }).join('') : '<div class="e-empty">没有匹配的会话</div>';
+}
+
+function renderSessions() {
+  const kw = (el('e-search').value || '').trim();
+  const kwActive = !!kw;
+  const list = sessions.filter(s => match(s, kw));
+  const official = list.filter(s => isOfficial(s));
+  const folded = list.filter(s => !isOfficial(s) && !!s.is_folded);
+  const normal = list.filter(s => !isOfficial(s) && !s.is_folded);
+  const lines = [];
+  if (folded.length) {
+    const open = foldedOpen || kwActive;
+    const latest = Math.max(...folded.map(s => s.last_time || 0));
+    const latestChat = folded[0]?.display || '';
+    lines.push(`
+      <div class="e-sess e-grp ${open ? 'open' : ''}" data-group="folded"
+           tabindex="0" role="button" aria-label="折叠的聊天分组，点击${open ? '收起' : '展开'}">
+        <div class="ava"><span>折</span></div>
+        <div class="e-body">
+          <span class="name">折叠的聊天</span>
+          <span class="prev">${folded.length} 个折叠的群聊${latestChat ? ` · ${esc(latestChat)}` : ''} · 点击${open ? '收起' : '展开'}</span>
+        </div>
+        <span class="tm">${fmtListTs(latest)}</span>
+      </div>`);
+    if (open) lines.push(...folded.map(s => sessionRowHtml(s, 'e-sub')));
+  }
+  if (official.length) {
+    const open = officialOpen || kwActive;
+    const latest = Math.max(...official.map(s => s.last_time || 0));
+    lines.push(`
+      <div class="e-sess e-grp ${open ? 'open' : ''}" data-group="official"
+           tabindex="0" role="button" aria-label="公众号分组，点击${open ? '收起' : '展开'}">
+        <div class="ava"><span>公</span></div>
+        <div class="e-body">
+          <span class="name">公众号</span>
+          <span class="prev">${official.length} 个公众号/服务号 · 点击${open ? '收起' : '展开'}</span>
+        </div>
+        <span class="tm">${fmtListTs(latest)}</span>
+      </div>`);
+    if (open) lines.push(...official.map(s => sessionRowHtml(s, 'e-sub')));
+  }
+  lines.push(...normal.map(s => sessionRowHtml(s)));
+  el('e-sessions').innerHTML = lines.length ? lines.join('') : '<div class="e-empty">没有匹配的会话</div>';
+  const bindGrp = (name, fn) => {
+    const grp = el('e-sessions').querySelector(`[data-group=${name}]`);
+    if (!grp) return;
+    grp.addEventListener('click', fn);
+    grp.addEventListener('keydown', (ev) => {
+      if (ev.key === 'Enter' || ev.key === ' ') { ev.preventDefault(); fn(); }
+    });
+  };
+  bindGrp('folded', () => { foldedOpen = !foldedOpen; renderSessions(); });
+  bindGrp('official', () => { officialOpen = !officialOpen; renderSessions(); });
 }
 
 async function loadSessions() {

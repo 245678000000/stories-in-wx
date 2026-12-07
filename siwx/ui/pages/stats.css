@@ -1,4 +1,5 @@
 /* 聊天统计页 —— 所有图表用内联 SVG 手绘，零外部依赖，沿用全局设计 token */
+@import url('./annual_wrapped.css?v=2026120702');
 
 /* 栏距 24px：指标卡行与图表面板行之间此前 18px 偏挤（用户实测反馈），
    整体行间距统一放宽 */
@@ -198,3 +199,171 @@
   .st-chart .bar-grow { transform: none; }
   .st-chart .st-arc { stroke-dasharray: var(--dash, 0) 9999; }
 }
+
+/* ══ 年度报告视图（✨ 年度报告 / 常规统计切换 + 热力图 + 双维年报）══ */
+.st-bar-main { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 14px 20px; }
+.st-mode-tabs {
+  display: inline-flex; gap: 4px; padding: 3px;
+  border: 1px solid var(--line); border-radius: var(--radius);
+  background: var(--card-alt); flex: none;
+}
+.st-tab {
+  border: 0; border-radius: var(--radius-sm); background: transparent;
+  color: var(--muted); font: inherit; font-size: 13px; font-weight: 700;
+  padding: 6px 13px; cursor: pointer; transition: background .15s ease, color .15s ease;
+  white-space: nowrap;
+}
+.st-tab:hover { color: var(--text); }
+.st-tab.on {
+  background: var(--card); color: var(--accent-fg);
+  box-shadow: var(--shadow-sm);
+}
+
+.st-year-row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.st-year-pills { display: flex; gap: 6px; flex-wrap: wrap; align-items: center; }
+.st-year-pill {
+  border: 1px solid var(--line); border-radius: 999px;
+  background: var(--card); color: var(--muted);
+  font: inherit; font-size: 12.5px; font-weight: 700;
+  padding: 5px 12px; cursor: pointer;
+  transition: border-color .14s ease, background .14s ease, color .14s ease;
+}
+.st-year-pill:hover { border-color: var(--line-strong); color: var(--text); }
+.st-year-pill.on {
+  background: var(--accent-soft); border-color: var(--accent-line);
+  color: var(--accent-fg);
+}
+
+/* 年度封面 Hero 卡 */
+.an-hero {
+  position: relative; overflow: hidden;
+  border: 1px solid var(--accent-line); border-radius: var(--radius-lg);
+  background:
+    radial-gradient(640px 260px at 92% -10%, color-mix(in srgb, var(--accent) 18%, transparent), transparent 70%),
+    radial-gradient(420px 220px at 8% 110%, color-mix(in srgb, var(--accent) 10%, transparent), transparent 72%),
+    var(--card);
+  padding: 24px 26px; box-shadow: var(--shadow-sm);
+  display: flex; justify-content: space-between; align-items: center; gap: 20px; flex-wrap: wrap;
+  animation: stRise .45s cubic-bezier(.22, .8, .3, 1) backwards;
+}
+.an-hero-main { flex: 1; min-width: 260px; }
+.an-eyebrow {
+  display: inline-flex; align-items: center; gap: 8px;
+  font-size: 12px; font-weight: 700; letter-spacing: .5px;
+  color: var(--accent-fg); background: var(--accent-soft);
+  border: 1px solid var(--accent-line); border-radius: 999px;
+  padding: 3px 11px; margin-bottom: 10px;
+}
+.an-persona-title {
+  font-size: 28px; font-weight: 800; line-height: 1.25; letter-spacing: -.4px;
+  color: var(--text); margin: 0 0 6px;
+}
+.an-persona-sub { font-size: 13.5px; color: var(--muted); line-height: 1.65; max-width: 640px; }
+.an-tags { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 14px; }
+.an-tag {
+  font-size: 12px; font-weight: 600; color: var(--text);
+  background: var(--card); border: 1px solid var(--line);
+  border-radius: 999px; padding: 4px 11px;
+}
+.an-hero-owner {
+  display: flex; flex-direction: column; align-items: center; gap: 6px;
+  padding: 12px 18px; border: 1px solid var(--line); border-radius: var(--radius-lg);
+  background: color-mix(in srgb, var(--card) 82%, transparent);
+  min-width: 130px; text-align: center;
+}
+.an-owner-ava {
+  width: 54px; height: 54px; border-radius: 14px; overflow: hidden;
+  background: var(--accent); color: #fff; font-weight: 800; font-size: 20px;
+  display: flex; align-items: center; justify-content: center; position: relative;
+}
+.an-owner-ava img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; }
+.an-owner-name { font-size: 14px; font-weight: 700; color: var(--text); max-width: 150px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.an-owner-year { font-size: 11.5px; color: var(--muted); font-variant-numeric: tabular-nums; }
+
+/* 同比微标 */
+.an-yoy {
+  display: inline-block; font-size: 11px; font-weight: 700;
+  padding: 1px 6px; border-radius: 999px; margin-left: 6px; vertical-align: middle;
+}
+.an-yoy.up { background: var(--accent-soft); color: var(--accent-fg); }
+.an-yoy.down { background: var(--card-alt); color: var(--muted); }
+
+/* 年度高光 3 联卡 */
+.an-highlights {
+  display: grid; gap: 14px;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+}
+@media (max-width: 960px) { .an-highlights { grid-template-columns: 1fr; } }
+.an-hl {
+  border: 1px solid var(--line); border-radius: var(--radius-lg);
+  background: var(--card); padding: 18px 20px; box-shadow: var(--shadow-sm);
+  display: flex; flex-direction: column; gap: 8px;
+  animation: stRise .48s cubic-bezier(.22, .8, .3, 1) backwards;
+  animation-delay: calc(var(--i, 0) * 65ms + 80ms);
+}
+.an-hl-k { font-size: 12px; font-weight: 700; color: var(--muted); display: flex; align-items: center; gap: 6px; }
+.an-hl-v { font-size: 22px; font-weight: 800; color: var(--text); line-height: 1.25; font-variant-numeric: tabular-nums; }
+.an-hl-desc { font-size: 12.5px; color: var(--muted); line-height: 1.6; }
+.an-hl-person { display: flex; align-items: center; gap: 11px; margin-top: 2px; }
+.an-mini-ava {
+  width: 38px; height: 38px; border-radius: 10px; flex: none; overflow: hidden;
+  background: var(--accent-soft); color: var(--accent-fg); border: 1px solid var(--accent-line);
+  font-weight: 700; font-size: 14px; display: flex; align-items: center; justify-content: center; position: relative;
+}
+.an-mini-ava img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; }
+
+/* 365 天热力图 */
+.an-hm-wrap { overflow-x: auto; padding-bottom: 4px; }
+.an-hm-svg { width: 100%; min-width: 680px; height: auto; display: block; }
+.an-hm-cell { rx: 2.5; ry: 2.5; transition: opacity .12s ease; }
+.an-hm-cell:hover { opacity: .75; stroke: var(--text); stroke-width: 1; }
+.an-hm-lv0 { fill: var(--card-alt); stroke: var(--line-soft); stroke-width: .5; }
+.an-hm-lv1 { fill: color-mix(in srgb, var(--accent) 26%, var(--card)); }
+.an-hm-lv2 { fill: color-mix(in srgb, var(--accent) 52%, var(--card)); }
+.an-hm-lv3 { fill: color-mix(in srgb, var(--accent) 76%, var(--card)); }
+.an-hm-lv4 { fill: var(--accent); }
+.an-hm-foot {
+  display: flex; justify-content: space-between; align-items: center; gap: 12px; flex-wrap: wrap;
+  margin-top: 10px; font-size: 11.5px; color: var(--muted);
+}
+.an-hm-legend { display: inline-flex; align-items: center; gap: 4px; }
+.an-hm-swatch { display: inline-block; width: 11px; height: 11px; border-radius: 2.5px; }
+
+/* 亲密榜增强列 */
+.an-contact-cell { display: flex; align-items: center; gap: 9px; min-width: 0; }
+.an-table-ava {
+  width: 28px; height: 28px; border-radius: 7px; flex: none; overflow: hidden;
+  background: var(--card-alt); color: var(--muted); border: 1px solid var(--line);
+  font-size: 11.5px; font-weight: 700; display: flex; align-items: center; justify-content: center; position: relative;
+}
+.an-table-ava img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; }
+.an-contact-meta { font-size: 11px; color: var(--muted); display: block; margin-top: 2px; }
+
+/* 朋友圈年度篇章 */
+.an-section-title {
+  display: flex; align-items: baseline; justify-content: space-between; gap: 10px;
+  padding-top: 6px;
+}
+.an-section-title h2 { font-size: 17px; font-weight: 800; color: var(--text); }
+.an-sns-posts { display: grid; gap: 12px; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); }
+.an-sns-post {
+  border: 1px solid var(--line); border-radius: var(--radius);
+  background: var(--card-alt); padding: 13px 15px;
+  display: flex; flex-direction: column; gap: 8px;
+}
+.an-sns-post-date { font-size: 11.5px; color: var(--muted); font-variant-numeric: tabular-nums; }
+.an-sns-post-txt { font-size: 13px; color: var(--text); line-height: 1.6; word-break: break-word; flex: 1; }
+.an-sns-post-meta { font-size: 12px; color: var(--accent-fg); font-weight: 700; display: flex; gap: 12px; }
+.an-loc-list { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 10px; }
+.an-loc-pill {
+  font-size: 12px; padding: 4px 10px; border-radius: 999px;
+  background: var(--card-alt); border: 1px solid var(--line); color: var(--text);
+}
+.an-mini-list { display: flex; flex-direction: column; gap: 8px; }
+.an-mini-row {
+  display: flex; align-items: center; gap: 10px; font-size: 13px;
+  padding: 5px 0; border-bottom: 1px dashed var(--line-soft);
+}
+.an-mini-row:last-child { border-bottom: none; }
+.an-mini-row .nm { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.an-mini-row .ct { font-weight: 700; font-variant-numeric: tabular-nums; color: var(--accent-fg); }

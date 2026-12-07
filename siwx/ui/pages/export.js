@@ -34,9 +34,10 @@ let excludeInvalid = false;
 let overrides = new Map();      // 手动勾选覆盖：username → 是否导出；仅存与默认判定不同的项
 let rosterFilter = 'all';       // 名单筛选：all / in（将导出）/ ex（被排除）
 let rosterKeyHandler = null;   // Esc 关闭；页面销毁时移除，避免监听器越积越多
-// 左侧列表：类型快捷筛选（all/chat/group/official）+ 公众号折叠态
+// 左侧列表：类型快捷筛选（all/chat/group/official）+ 折叠分组态
 let listFilter = 'all';
 let officialOpen = false;
+let foldedOpen = false;
 // 控制台：暂停时不渲染但仍缓存最新日志，恢复后一次刷齐
 let logPaused = false;
 let lastLogs = [];
@@ -520,7 +521,7 @@ async function loadSessions() {
   }
 }
 
-function sessionRowHtml(s) {
+function sessionRowHtml(s, extra = '') {
   const initials = (s.display || s.username || '?').slice(0, 2).toUpperCase();
   const off = isOfficial(s);
   const kindTag = off ? '公众号' : (s.is_group ? '群聊' : '');
@@ -528,7 +529,7 @@ function sessionRowHtml(s) {
     ? '<span class="tag excl-tag">已排除</span>' : '';
   const exCls = isExcluded(s) && selected.has(s.username) ? ' is-excl' : '';
   return `
-    <label class="e-sess ${selected.has(s.username) ? 'sel' : ''}${exCls}">
+    <label class="e-sess ${selected.has(s.username) ? 'sel' : ''}${exCls}${extra ? ' ' + extra : ''}">
       <input type="checkbox" data-u="${esc(s.username)}" ${selected.has(s.username) ? 'checked' : ''}>
       <div class="ava"><span>${esc(initials)}</span>${avatarImg(s.username)}</div>
       <div class="e-body">
@@ -542,27 +543,47 @@ function sessionRowHtml(s) {
 
 function renderSessions() {
   const list = visibleSessions();
-  const normal = list.filter(s => !isOfficial(s));
+  const kwActive = !!(el('e-search')?.value || '').trim();
   const official = list.filter(s => isOfficial(s));
+  const folded = list.filter(s => !isOfficial(s) && !!s.is_folded);
+  const normal = list.filter(s => !isOfficial(s) && !s.is_folded);
   const lines = [];
-  // 公众号折叠分组（与聊天页同一交互）：快捷筛选专门看公众号时平铺
-  if (official.length && listFilter !== 'official') {
-    const latest = Math.max(...official.map(s => s.last_time || 0));
+  // 折叠的聊天分组（与真微信一致）：搜索关键词时自动展开
+  if (folded.length) {
+    const open = foldedOpen || kwActive;
+    const latest = Math.max(...folded.map(s => s.last_time || 0));
+    const latestChat = folded[0]?.display || '';
     lines.push(`
-      <div class="e-sess e-grp ${officialOpen ? 'open' : ''}" data-group="official"
-           tabindex="0" role="button" aria-label="公众号分组，点击${officialOpen ? '收起' : '展开'}">
-        <div class="ava"><span>公</span></div>
+      <div class="e-sess e-grp ${open ? 'open' : ''}" data-group="folded"
+           tabindex="0" role="button" aria-label="折叠的聊天分组，点击${open ? '收起' : '展开'}">
+        <div class="ava"><span>折</span></div>
         <div class="e-body">
-          <span class="name">公众号</span>
-          <span class="prev">${official.length} 个公众号会话 · 点击${officialOpen ? '收起' : '展开'}</span>
+          <span class="name">折叠的聊天</span>
+          <span class="prev">${folded.length} 个折叠的群聊${latestChat ? ` · ${esc(latestChat)}` : ''} · 点击${open ? '收起' : '展开'}</span>
         </div>
         <span class="tm">${fmtListTs(latest)}</span>
       </div>`);
-    if (officialOpen) lines.push(...official.map(sessionRowHtml));
-  } else {
-    lines.push(...official.map(sessionRowHtml));
+    if (open) lines.push(...folded.map(s => sessionRowHtml(s, 'e-sub')));
   }
-  lines.push(...normal.map(sessionRowHtml));
+  // 公众号折叠分组（与聊天页同一交互）：快捷筛选专门看公众号时平铺
+  if (official.length && listFilter !== 'official') {
+    const open = officialOpen || kwActive;
+    const latest = Math.max(...official.map(s => s.last_time || 0));
+    lines.push(`
+      <div class="e-sess e-grp ${open ? 'open' : ''}" data-group="official"
+           tabindex="0" role="button" aria-label="公众号分组，点击${open ? '收起' : '展开'}">
+        <div class="ava"><span>公</span></div>
+        <div class="e-body">
+          <span class="name">公众号</span>
+          <span class="prev">${official.length} 个公众号/服务号 · 点击${open ? '收起' : '展开'}</span>
+        </div>
+        <span class="tm">${fmtListTs(latest)}</span>
+      </div>`);
+    if (open) lines.push(...official.map(s => sessionRowHtml(s, 'e-sub')));
+  } else {
+    lines.push(...official.map(s => sessionRowHtml(s)));
+  }
+  lines.push(...normal.map(s => sessionRowHtml(s)));
   el('e-sessions').innerHTML = lines.length ? lines.join('')
     : '<div class="e-empty">没有匹配的会话</div>';
   el('e-sessions').querySelectorAll('input[type=checkbox]').forEach(cb => {
@@ -573,14 +594,16 @@ function renderSessions() {
       updateCount();
     });
   });
-  const grp = el('e-sessions').querySelector('[data-group=official]');
-  if (grp) {
-    const toggle = () => { officialOpen = !officialOpen; renderSessions(); };
-    grp.addEventListener('click', toggle);
+  const bindGrp = (name, fn) => {
+    const grp = el('e-sessions').querySelector(`[data-group=${name}]`);
+    if (!grp) return;
+    grp.addEventListener('click', fn);
     grp.addEventListener('keydown', (ev) => {
-      if (ev.key === 'Enter' || ev.key === ' ') { ev.preventDefault(); toggle(); }
+      if (ev.key === 'Enter' || ev.key === ' ') { ev.preventDefault(); fn(); }
     });
-  }
+  };
+  bindGrp('folded', () => { foldedOpen = !foldedOpen; renderSessions(); });
+  bindGrp('official', () => { officialOpen = !officialOpen; renderSessions(); });
 }
 
 function updateCount() {
