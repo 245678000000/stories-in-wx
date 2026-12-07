@@ -661,6 +661,7 @@ def _parse_manual_key_input(key_text: str):
       或微信 4.x 32 字节 passphrase 主密钥）。
     """
     import json as _json
+    import re as _re
 
     text = (key_text or "").strip()
     if not text:
@@ -694,9 +695,12 @@ def _parse_manual_key_input(key_text: str):
 
     def _walk_json(obj):
         if isinstance(obj, dict):
-            # 识别 {"salt": "...", "key"/"enc_key": "..."} 结构
+            # 识别 {"salt": "...", "key"/"enc_key"/"raw_key"/"db_key"/"passphrase": "..."} 结构
             salt_val = obj.get("salt")
-            key_val = obj.get("key") or obj.get("enc_key") or obj.get("raw_key")
+            key_val = (
+                obj.get("key") or obj.get("enc_key") or obj.get("raw_key")
+                or obj.get("db_key") or obj.get("passphrase") or obj.get("aes_key")
+            )
             if isinstance(salt_val, str) and isinstance(key_val, str):
                 cs, ck = _clean_hex_str(salt_val), _clean_hex_str(key_val)
                 if _HEX32_RE.match(cs) and len(ck) == 64 and _HEX64_RE.fullmatch(ck):
@@ -711,7 +715,10 @@ def _parse_manual_key_input(key_text: str):
                         elif len(cv) == 96 and _HEX96_RE.fullmatch(cv):
                             _add_pair(cv[64:], cv[:64])
                     elif isinstance(v, dict):
-                        kv = v.get("key") or v.get("enc_key") or v.get("raw_key")
+                        kv = (
+                            v.get("key") or v.get("enc_key") or v.get("raw_key")
+                            or v.get("db_key") or v.get("passphrase") or v.get("aes_key")
+                        )
                         if isinstance(kv, str):
                             ck = _clean_hex_str(kv)
                             if len(ck) == 64 and _HEX64_RE.fullmatch(ck):
@@ -744,6 +751,11 @@ def _parse_manual_key_input(key_text: str):
     cleaned = text.replace("0x", " ").replace("0X", " ")
     for m in _HEX64_RE.findall(cleaned):
         _add_cand(m)
+
+    # 4) 兼容空格/短横线分隔的 32 字节十六进制串（例如 "01 23 45 ... ef"）
+    compact = _re.sub(r"[\s:-]+", "", cleaned)
+    if len(compact) == 64 and _HEX64_RE.fullmatch(compact):
+        _add_cand(compact)
 
     return explicit_pairs, candidates
 

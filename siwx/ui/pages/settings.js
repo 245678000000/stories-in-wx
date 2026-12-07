@@ -396,6 +396,7 @@ async function runExtract(acc, btn) {
 }
 
 function bindDsManual() {
+  const isMac = navigator.platform === 'MacIntel' || navigator.platform.includes('Mac');
   el('s-ds-manual-toggle').addEventListener('click', () => {
     el('s-ds-manual-box').classList.toggle('hidden');
   });
@@ -404,6 +405,174 @@ function bindDsManual() {
     box.classList.toggle('hidden');
     if (!box.classList.contains('hidden')) el('s-ds-key-input')?.focus();
   });
+  el('s-ds-imp-toggle')?.addEventListener('click', () => {
+    el('s-ds-imp-box')?.classList.toggle('hidden');
+  });
+
+  // 密钥文件拖拽 / 选择载入
+  const keyDrop = el('s-ds-key-drop');
+  const keyFile = el('s-ds-key-file');
+  const loadKeyFile = (file) => {
+    if (!file) return;
+    const msg = el('s-ds-key-msg');
+    if (file.size > 4 * 1024 * 1024) {
+      if (msg) { msg.textContent = '文件过大（超过 4MB）'; msg.className = 'g-manual-msg err'; }
+      return;
+    }
+    const reader = new FileReader();
+    reader.onload = () => {
+      const inp = el('s-ds-key-input');
+      if (inp) inp.value = String(reader.result || '').trim();
+      if (msg) { msg.textContent = `已载入密钥文件「${file.name}」，点击下方按钮即可校验保存。`; msg.className = 'g-manual-msg ok'; }
+    };
+    reader.readAsText(file, 'utf-8');
+  };
+  keyDrop?.addEventListener('click', () => keyFile?.click());
+  keyFile?.addEventListener('change', () => {
+    if (keyFile.files?.[0]) loadKeyFile(keyFile.files[0]);
+    keyFile.value = '';
+  });
+  keyDrop?.addEventListener('dragover', (e) => { e.preventDefault(); keyDrop.classList.add('over'); });
+  keyDrop?.addEventListener('dragleave', () => keyDrop.classList.remove('over'));
+  keyDrop?.addEventListener('drop', (e) => {
+    e.preventDefault();
+    keyDrop.classList.remove('over');
+    if (e.dataTransfer?.files?.[0]) loadKeyFile(e.dataTransfer.files[0]);
+  });
+
+  // 通用系统目录选择器
+  async function pickDir(promptText, inputEl, msgEl, onPicked) {
+    if (msgEl) { msgEl.textContent = '正在打开系统文件夹选择窗口…'; msgEl.className = 'g-manual-msg'; }
+    try {
+      const r = await fetch('/api/system/pick-folder', {
+        method: 'POST', headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ prompt: promptText }),
+      });
+      const d = await r.json();
+      if (d.ok && d.path) {
+        if (inputEl) inputEl.value = d.path;
+        if (msgEl) { msgEl.textContent = ''; msgEl.className = 'g-manual-msg'; }
+        if (onPicked) onPicked(d.path);
+      } else if (d.cancelled) {
+        if (msgEl) { msgEl.textContent = ''; msgEl.className = 'g-manual-msg'; }
+      } else if (msgEl) {
+        msgEl.textContent = d.error || '请直接粘贴路径';
+        msgEl.className = 'g-manual-msg err';
+      }
+    } catch (e) {
+      if (msgEl) { msgEl.textContent = `打开选择框失败：${e.message}`; msgEl.className = 'g-manual-msg err'; }
+    }
+  }
+
+  el('s-ds-manual-pick')?.addEventListener('click', () =>
+    pickDir('请选择微信数据目录（xwechat_files 或 db_storage）', el('s-ds-manual-path'), el('s-ds-manual-msg'))
+  );
+
+  // 已解密明文库预检 + 一键导入
+  async function scanDecryptedInSettings() {
+    const inp = el('s-ds-imp-path'), prev = el('s-ds-imp-preview'), msg = el('s-ds-imp-msg'), btn = el('s-ds-imp-scan');
+    const p = (inp?.value || '').trim();
+    if (!p) { msg.textContent = '请先选择或输入已解密数据库目录'; msg.className = 'g-manual-msg err'; return; }
+    btn.disabled = true; btn.textContent = '扫描中…'; prev.hidden = true; msg.textContent = '';
+    try {
+      const r = await fetch('/api/import/decrypted/inspect', {
+        method: 'POST', headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ path: p }),
+      });
+      const d = await r.json();
+      if (!prev.isConnected) return;
+      if (!d.ok) { msg.textContent = d.error || '扫描失败'; msg.className = 'g-manual-msg err'; return; }
+      const cats = d.categories || {};
+      const chips = [
+        cats.message ? `聊天分片 ${cats.message}` : '',
+        cats.contact ? `联系人 ${cats.contact}` : '',
+        cats.session ? `会话 ${cats.session}` : '',
+        cats.sns ? `朋友圈 ${cats.sns}` : '',
+        cats.favorite ? `收藏 ${cats.favorite}` : '',
+      ].filter(Boolean);
+      prev.innerHTML = `
+        <div><b>检测到 ${d.plain_count} 个已解密明文库</b>（共 ${d.total_mb} MB）</div>
+        <div class="g-imp-chips">${chips.map(c => `<span class="g-imp-chip">${esc(c)}</span>`).join('') || '<span class="g-imp-chip">标准 SQLite 库</span>'}</div>
+        <div class="g-manual-row">
+          <input id="s-ds-imp-acc" class="g-input" type="text" value="${esc(d.suggested_account || '')}" placeholder="导入后的账号名称">
+          <button class="btn btn-primary" id="s-ds-imp-do" type="button">确认导入</button>
+        </div>`;
+      prev.hidden = false;
+      el('s-ds-imp-do')?.addEventListener('click', async () => {
+        const doBtn = el('s-ds-imp-do');
+        doBtn.disabled = true; doBtn.textContent = '导入中…';
+        try {
+          const r2 = await fetch('/api/import/decrypted', {
+            method: 'POST', headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({ path: d.source_dir, account: (el('s-ds-imp-acc')?.value || '').trim(), overwrite: true }),
+          });
+          const d2 = await r2.json();
+          if (d2.ok) {
+            msg.textContent = d2.message || '导入成功';
+            msg.className = 'g-manual-msg ok';
+            toast(d2.message || '已解密数据库导入成功');
+            prev.hidden = true;
+            inp.value = '';
+            loadOverview();
+            loadDatasources();
+          } else {
+            msg.textContent = d2.error || '导入失败';
+            msg.className = 'g-manual-msg err';
+            doBtn.disabled = false; doBtn.textContent = '确认导入';
+          }
+        } catch (e2) {
+          msg.textContent = `导入失败：${e2.message}`;
+          msg.className = 'g-manual-msg err';
+          doBtn.disabled = false; doBtn.textContent = '确认导入';
+        }
+      });
+    } catch (e) {
+      msg.textContent = `扫描失败：${e.message}`;
+      msg.className = 'g-manual-msg err';
+    } finally {
+      if (btn?.isConnected) { btn.disabled = false; btn.textContent = '扫描检测'; }
+    }
+  }
+  el('s-ds-imp-pick')?.addEventListener('click', () =>
+    pickDir('请选择包含已解密微信 .db 数据库的文件夹', el('s-ds-imp-path'), el('s-ds-imp-msg'), scanDecryptedInSettings)
+  );
+  el('s-ds-imp-scan')?.addEventListener('click', scanDecryptedInSettings);
+
+  // macOS 免关 SIP 取密按钮（仅 macOS 显示，直接唤起向导或启动任务）
+  const nosipBtn = el('s-ds-nosip-btn');
+  if (isMac && nosipBtn) {
+    nosipBtn.classList.remove('hidden');
+    nosipBtn.addEventListener('click', async () => {
+      if (dsRunning) return;
+      if (!window.confirm('将克隆一份临时微信副本（不动原版微信）供扫码登录一次以自动抓密，完成后自动销毁副本。确认开始吗？')) return;
+      dsRunning = true;
+      const runBox = el('s-ds-run'), logBox = el('s-ds-log'), resBox = el('s-ds-result'), bar = el('s-ds-bar');
+      runBox.hidden = false; logBox.innerHTML = ''; resBox.innerHTML = ''; bar.style.width = '10%';
+      try {
+        await new Promise(resolve => {
+          dsStop = startJob({ mode: 'macos_nosip' },
+            (logs, job) => {
+              if (el('s-ds-log')) renderLog(logBox, logs);
+              if (job?.progress?.pct && bar) bar.style.width = `${Math.min(100, job.progress.pct)}%`;
+              if (job?.progress?.msg && resBox) resBox.innerHTML = `<span class="dim">${esc(job.progress.msg)}</span>`;
+            },
+            job => {
+              if (job.error) {
+                resBox.innerHTML = `<span class="badge badge-none">取密失败：${esc(job.error)}</span>`;
+                toast('取密失败：' + job.error, true);
+              } else {
+                resBox.innerHTML = '<span class="badge badge-full">免关 SIP 取密并解密完成（临时副本已销毁）</span>';
+                toast('免关 SIP 取密与解密完成！');
+              }
+              resolve();
+            });
+        });
+      } finally {
+        dsRunning = false; dsStop = null;
+        loadOverview(); loadDatasources();
+      }
+    });
+  }
   async function submitSettingsKey(andDecrypt) {
     const input = el('s-ds-key-input'), msg = el('s-ds-key-msg');
     const btnSave = el('s-ds-key-save'), btnDec = el('s-ds-key-save-dec');

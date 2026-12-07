@@ -253,6 +253,7 @@ _JOB_MODE_LABELS = {
     "keys": "密钥提取",
     "decrypt": "解密",
     "auto": "提取并解密",
+    "macos_nosip": "macOS 免关 SIP 取密",
     "sync": "增量同步",
     "export": "导出",
     "convert": "补生成",
@@ -442,6 +443,29 @@ def _run_job(mode: str, db_dir=None, out_dir=None, no_cache=False, workers=None,
             total_ok = sum(a["decrypt"]["ok"] for a in accounts)
             total_cached = sum(a["decrypt"].get("cached", 0) for a in accounts)
             _log(f"[job] 解密完成: {total_ok} 成功, {total_cached} 缓存命中")
+
+        elif mode == "macos_nosip":
+            from siwx import macos_nosip
+            out_root = out_dir or str(_paths.out_root())
+            if not dirs:
+                raise RuntimeError("未找到微信数据目录，请先选择或手动指定账号目录")
+            wxid, target_db = dirs[0]
+
+            def _nosip_prog(pct: int, msg: str) -> None:
+                with _lock:
+                    _job["progress"] = {"pct": int(pct), "msg": str(msg)}
+
+            res = macos_nosip.run_nosip_capture(
+                target_db,
+                str(Path(out_root) / wxid),
+                log_fn=_log,
+                progress_cb=_nosip_prog,
+                should_cancel=_cancel_event.is_set,
+                auto_quit_wechat=bool((export_opts or {}).get("auto_quit_wechat", True)),
+            )
+            _invalidate_status_scan()
+            _live_sync.bump_rev(accounts=[wxid])
+            report = {"kind": "macos_nosip", "accounts": [res]}
 
         elif mode == "auto":
             out_root = out_dir or str(_paths.out_root())
@@ -1387,6 +1411,65 @@ def api_import_keys():
         _invalidate_status_scan()
         return jsonify(result)
     return jsonify(result), 400
+
+
+@app.get("/api/macos/nosip/check")
+def api_macos_nosip_check():
+    """检测当前环境是否支持 macOS 免关 SIP 临时副本取密。"""
+    from siwx import macos_nosip
+    return jsonify(macos_nosip.check_environment())
+
+
+@app.post("/api/macos/nosip/cleanup")
+def api_macos_nosip_cleanup():
+    """清理本机可能残留的免关 SIP 临时微信副本目录。"""
+    from siwx import macos_nosip
+    return jsonify(macos_nosip.cleanup_stale_temps())
+
+
+@app.post("/api/import/decrypted/inspect")
+def api_import_decrypted_inspect():
+    """预检用户指定的已解密微信数据库目录，返回可导入的明文库清单。"""
+    from siwx import import_decrypted
+    data = request.get_json(silent=True) or {}
+    res = import_decrypted.inspect_decrypted_dir(str(data.get("path") or ""))
+    return jsonify(res), (200 if res.get("ok") else 400)
+
+
+@app.post("/api/import/decrypted")
+def api_import_decrypted():
+    """将已解密的明文微信数据库文件夹一键导入本应用，无需密钥与微信在线。"""
+    from siwx import annual_wrapped, import_decrypted, stats
+    data = request.get_json(silent=True) or {}
+    res = import_decrypted.import_decrypted_dir(
+        str(data.get("path") or ""),
+        account_name=(str(data.get("account") or "").strip() or None),
+        overwrite=bool(data.get("overwrite", True)),
+    )
+    if res.get("ok"):
+        acc = res.get("account")
+        _invalidate_status_scan()
+        if acc:
+            try:
+                stats.clear_cache(acc)
+            except Exception:
+                pass
+            try:
+                annual_wrapped.clear_wrapped_cache(acc)
+            except Exception:
+                pass
+            _live_sync.bump_rev(accounts=[acc])
+        return jsonify(res)
+    return jsonify(res), 400
+
+
+@app.post("/api/system/pick-folder")
+def api_system_pick_folder():
+    """唤起操作系统原生文件夹选择器，方便免手敲路径选择目录。"""
+    from siwx import import_decrypted
+    data = request.get_json(silent=True) or {}
+    prompt = str(data.get("prompt") or "请选择微信数据库所在文件夹")
+    return jsonify(import_decrypted.pick_folder_dialog(prompt))
 
 
 @app.get("/api/live-sync/status")

@@ -75,14 +75,21 @@
         <b>已配置的数据目录</b>
         <span class="dim">每行一个微信号；提取/解密结果有缓存，重跑秒回。重新提取前请保持微信在线。</span>
         <div id="s-ds-accounts" class="accounts"><div class="empty">加载中…</div></div>
-        <div class="s-inline" style="margin-top:12px">
+        <div class="s-inline" style="margin-top:12px;flex-wrap:wrap">
           <button class="btn btn-sm" id="s-ds-manual-toggle">＋ 手动添加数据目录</button>
-          <button class="btn btn-sm" id="s-ds-key-toggle">＋ 手动添加密钥</button>
+          <button class="btn btn-sm" id="s-ds-key-toggle">＋ 导入已有密钥</button>
+          <button class="btn btn-sm" id="s-ds-imp-toggle">📂 导入已解密数据库</button>
+          <button class="btn btn-sm btn-primary hidden" id="s-ds-nosip-btn">✨ macOS 免关 SIP 取密</button>
           <button class="btn btn-sm" id="s-ds-refresh">刷新列表</button>
         </div>
         <div id="s-ds-key-box" class="g-manual hidden">
-          <div class="g-manual-title">手动导入微信数据库密钥</div>
-          <p class="dim g-manual-hint">支持粘贴 64 位十六进制主密钥（自动按各库 salt 派生）、单库原始密钥、<code>x'...'</code> 格式，或 JSON 密钥文本。验证通过后自动写入本地密钥库。</p>
+          <div class="g-manual-title">导入微信数据库密钥（支持拖拽密钥文件或直接粘贴）</div>
+          <p class="dim g-manual-hint">支持 64 位十六进制主密钥（自动按各库 salt 派生）、单库原始密钥、<code>x'...'</code>、<code>all_keys.json</code> / <code>key_info.json</code> / <code>keystore.bin</code> 等格式。验证通过后自动写入本地密钥库。</p>
+          <div class="g-dropzone" id="s-ds-key-drop">
+            <span>📎 拖拽密钥文件到这里，或点击选择（.json / .txt / .key / .bin）</span>
+            <span class="btn btn-sm" style="pointer-events:none">选择文件</span>
+            <input type="file" id="s-ds-key-file" accept=".json,.txt,.key,.bin,text/plain,application/json" hidden>
+          </div>
           <textarea id="s-ds-key-input" class="g-textarea" spellcheck="false" autocomplete="off"
             placeholder="粘贴 64 位十六进制密钥，或包含密钥的 JSON / 多行文本…"></textarea>
           <div class="g-manual-actions">
@@ -91,12 +98,24 @@
           </div>
           <div id="s-ds-key-msg" class="g-manual-msg"></div>
         </div>
+        <div id="s-ds-imp-box" class="g-manual hidden">
+          <div class="g-manual-title">直接导入已解密的明文数据库文件夹（免密钥 · 零破解）</div>
+          <p class="dim g-manual-hint">选择其他工具或 Windows 电脑已解密好的明文 <code>.db</code> 目录，自动识别聊天分片、联系人、朋友圈与收藏库并只读复制到本应用。</p>
+          <div class="g-manual-row">
+            <input id="s-ds-imp-path" class="g-input" type="text" placeholder="选择或粘贴已解密数据库文件夹路径">
+            <button class="btn" id="s-ds-imp-pick" type="button">选择文件夹</button>
+            <button class="btn btn-primary" id="s-ds-imp-scan" type="button">扫描检测</button>
+          </div>
+          <div id="s-ds-imp-preview" class="g-imp-preview" hidden></div>
+          <div id="s-ds-imp-msg" class="g-manual-msg"></div>
+        </div>
         <div id="s-ds-manual-box" class="g-manual hidden">
           <div class="g-manual-title">直接指定微信数据目录</div>
           <p class="dim g-manual-hint">可填写 xwechat_files 根目录、账号目录、db_storage、其内部子目录或具体 .db 文件；根目录下有多个账号也会一起识别。<br>
              微信内获取路径：微信设置 → 文件管理 → 打开文件夹 → 复制地址栏路径。</p>
           <div class="g-manual-row">
             <input id="s-ds-manual-path" class="g-input" type="text" placeholder="例如: D:\xwechat_files\wxid_xxx\db_storage">
+            <button class="btn" id="s-ds-manual-pick" type="button">选择文件夹</button>
             <button class="btn btn-primary" id="s-ds-manual-add">验证并保存</button>
           </div>
           <div id="s-ds-manual-msg" class="g-manual-msg"></div>

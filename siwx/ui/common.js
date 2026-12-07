@@ -92,7 +92,7 @@
             return;
           }
           failStreak = 0;
-          if (onLog) onLog(job.logs || []);
+          if (onLog) onLog(job.logs || [], job);
           if (job.running) {
             setTimeout(poll, 600);
           } else {
