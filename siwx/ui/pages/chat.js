@@ -306,21 +306,24 @@ async function init() {
       if (msg) await copyWithFlash(copyBtn, messageCopyText(msg), '已复制');
       return;
     }
-    const img = ev.target.closest('.m-img');
+    const img = ev.target.closest('.m-img, .m-record-img');
     if (img && !selectionMode) {
       const row = img.closest('.m-row[data-key]');
       const msg = row ? messageByKey(row.dataset.key) : null;
+      const baseSrc = img.src;
+      const hqSrc = baseSrc.includes('hq=1') ? baseSrc : (baseSrc + (baseSrc.includes('?') ? '&' : '?') + 'hq=1');
+      const dlSrc = hqSrc + '&download=1';
       openChatLightbox({
         directItem: {
           kind: 'image',
           id: msg?.id || 0,
           ts: msg?.ts || 0,
           sender: msg?.sender_name || msg?.sender || '',
-          md5: msg?.md5 || '',
+          md5: img.dataset.md5 || msg?.md5 || '',
           bubble_md5: msg?.bubble_md5 || '',
-          src: img.src,
-          hqSrc: img.src.includes('hq=1') ? img.src : (img.src + '&hq=1'),
-          downloadSrc: img.src + (img.src.includes('?') ? '&' : '?') + 'hq=1&download=1',
+          src: baseSrc,
+          hqSrc,
+          downloadSrc: dlSrc,
         },
       });
       return;
@@ -358,6 +361,11 @@ async function init() {
       span.className = 'm-sticker-text';
       span.textContent = '[动画表情]';
       img.replaceWith(span);
+    } else if (img.dataset.fallbackSrc && img.dataset.fallbackUsed !== '1') {
+      // 原图（fullmd5）未落盘时自动降级加载缩略图（thumbfullmd5）
+      img.dataset.fallbackUsed = '1';
+      img.dataset.retry = img.dataset.fallbackSrc;
+      img.src = img.dataset.fallbackSrc;
     } else if (img.dataset.retry) {
       SX.imgFallback(img, img.dataset.retry);
     }
@@ -1124,29 +1132,33 @@ function messageCopyText(m) {
   return fallback || (m.link && m.link.url) || `[${m.type ?? '消息'}]`;
 }
 
-/** 合并转发子项渲染（issue #31）：文本 / 图片 / 嵌套记录分别处理。
- *  图片子项在回查原始消息成功时带 md5+srcLocalId+srcCreateTime，
- *  直接走与普通图片气泡相同的媒体接口；未回查到的保留占位文案。 */
-function recordItemHtml(it) {
+/** 合并转发 / 微信收藏笔记子项渲染：文本 / 图片 / 视频 / 嵌套记录分别处理。
+ *  图片子项带 fullmd5（或回查到的 md5）直接走本地媒体接口，点击可进灯箱看高清大图；
+ *  同时支持 thumbMd5 缩略图自动降级。 */
+function recordItemHtml(it, isNote = false) {
   const t = it.time || (it.ts ? fmtTs(it.ts) : '');
   const time = t ? `<span class="rt">${esc(t)}</span>` : '';
-  const sender = `<span class="rs">${esc(it.sender || '')}</span>`;
+  const sender = (!isNote || it.sender) ? `<span class="rs">${esc(it.sender || '')}</span>` : '';
   if (it.kind === 'image' && it.md5) {
+    const chatParam = encodeURIComponent(it.srcChat || currentChat.username);
     const src = `/api/chat/media/image?account=${encodeURIComponent(account)}` +
                 `&md5=${encodeURIComponent(it.md5)}` +
                 (it.bubbleMd5 ? `&bubble_md5=${encodeURIComponent(it.bubbleMd5)}` : '') +
-                `&chat=${encodeURIComponent(currentChat.username)}` +
-                `&local_id=${it.srcLocalId || 0}&ts=${it.srcCreateTime || it.ts || 0}`;
-    return `<div class="m-record-item">${sender}` +
-           `<img class="m-record-img" loading="lazy" src="${src}" alt="图片" data-retry="${esc(src)}">` +
+                `&chat=${chatParam}` +
+                `&local_id=${it.srcLocalId || 0}&ts=${it.srcCreateTime || it.ts || 0}&hq=1`;
+    const fbAttr = it.thumbMd5
+      ? ` data-fallback-src="${esc(`/api/chat/media/image?account=${encodeURIComponent(account)}&md5=${encodeURIComponent(it.thumbMd5)}&chat=${chatParam}&local_id=${it.srcLocalId || 0}&ts=${it.srcCreateTime || it.ts || 0}`)}"`
+      : '';
+    const imgCls = isNote ? 'm-record-img m-note-img' : 'm-record-img';
+    return `<div class="m-record-item${isNote ? ' m-note-item' : ''}">${sender}` +
+           `<img class="${imgCls}" loading="lazy" src="${src}" alt="图片" data-md5="${esc(it.md5)}" data-retry="${esc(src)}"${fbAttr}>` +
            time + `</div>`;
   }
   if (it.kind === 'video' && it.md5) {
-    // 合并转发子项视频：md5 由解析器从原始消息行回填，端点与主消息流同
     const vurl = `/api/chat/media/video?account=${encodeURIComponent(account)}` +
                  `&md5=${encodeURIComponent(it.md5)}`;
     const dur = videoDuration(it.video && it.video.duration);
-    return `<div class="m-record-item">${sender}` +
+    return `<div class="m-record-item${isNote ? ' m-note-item' : ''}">${sender}` +
            `<div class="m-video" data-vsrc="${esc(vurl)}" tabindex="0" role="button" aria-label="播放视频">` +
            `<img class="m-video-poster" loading="lazy" data-video-poster="1" src="${esc(vurl)}&thumb=1" alt="视频">` +
            `<span class="m-video-play"><svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true"><path d="M8 5.5v13l11-6.5z" fill="currentColor"/></svg></span>` +
@@ -1157,20 +1169,25 @@ function recordItemHtml(it) {
     return `<div class="m-record-item m-record-nested">${sender}` +
            `<div class="m-record-inner">${recordHtml(it.record)}</div>${time}</div>`;
   }
-  const body = it.title || it.text || '';
-  return `<div class="m-record-item">${sender}` +
-         `<span class="rt-text">${faceText(esc(body))}</span>` + time + `</div>`;
+  const body = isNote ? (it.text || it.title || '') : (it.title || it.text || '');
+  const txtCls = isNote ? 'rt-text rt-note-text' : 'rt-text';
+  return `<div class="m-record-item${isNote ? ' m-note-item' : ''}">${sender}` +
+         `<span class="${txtCls}">${faceText(esc(body))}</span>` + time + `</div>`;
 }
 
-/** 合并转发（recordinfo）逐条展开的 HTML。子消息时间：服务端形态是
- *  "YYYY-MM-DD HH:MM" 字符串（item.time），本地形态是 epoch（item.ts）。 */
+/** 合并转发 / 微信收藏笔记（recordinfo）逐条展开的 HTML。 */
 function recordHtml(rec) {
+  const isNote = !!(rec && rec.is_note);
   const items = (rec && rec.items) || [];
-  const rows = items.map(recordItemHtml).join('');
-  return `<div class="m-record">` +
-    `<div class="m-record-title">${esc((rec && rec.title) || '聊天记录')}</div>` +
+  const rows = items.map(it => recordItemHtml(it, isNote)).join('');
+  const titleTxt = (rec && rec.title) || (isNote ? '微信笔记' : '聊天记录');
+  const footTxt = isNote
+    ? `微信收藏笔记${items.length > 1 ? ` · 共 ${items.length} 项` : ''}`
+    : `${(rec && rec.count) || items.length} 条消息`;
+  return `<div class="m-record${isNote ? ' m-note' : ''}">` +
+    `<div class="m-record-title">${isNote ? '📝 ' : ''}${esc(titleTxt)}</div>` +
     `<div class="m-record-items">${rows || '<div class="m-record-item"><span class="rt">子消息详情未包含在数据中</span></div>'}</div>` +
-    `<div class="m-record-count">${(rec && rec.count) || items.length} 条消息</div></div>`;
+    `<div class="m-record-count">${footTxt}</div></div>`;
 }
 
 function bubble(m) {

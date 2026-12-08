@@ -4,7 +4,9 @@ import {
   mountWrappedAnnual,
   unmountWrappedAnnual,
   exportWrappedAnnualHtml,
-} from './annual_wrapped.js?v=2026120702';
+  exportWrappedAnnualImagesZip,
+  getWrappedPrivacyState,
+} from './annual_wrapped.js?v=2026120815';
 
 const { esc, fmtDate, fetchJSON, getAccount, go, toast } = window.SX;
 
@@ -578,10 +580,13 @@ function renderAnnual(rep) {
   if (rep && rep.wrapped) {
     mountWrappedAnnual(body, rep, {
       onExport: () => exportAnnualHtml(rep),
+      onExportImages: (priv) => exportWrappedAnnualImagesZip(rep, { privacy: priv }),
     });
     const meta = el('st-meta');
     if (meta) {
-      meta.textContent = `${rep.year} 年度七幕典藏 · 统计于 ${SX.timeStr((rep.generated_at || Date.now() / 1000) * 1000)}`;
+      const genAt = SX.timeStr((rep.generated_at || Date.now() / 1000) * 1000);
+      const tag = rep.from_cache ? '已缓存' : '已更新';
+      meta.textContent = `${rep.year} 年度七幕典藏 · ${tag}（生成于 ${genAt}）`;
     }
     return;
   }
@@ -981,7 +986,10 @@ function syncModeUI() {
   el('st-tab-overview')?.setAttribute('aria-selected', String(!isAnnual));
   el('st-year-wrap')?.classList.toggle('hidden', !isAnnual);
   el('st-range-wrap')?.classList.toggle('hidden', isAnnual);
+  el('st-export-images')?.classList.toggle('hidden', !isAnnual);
   el('st-export-annual')?.classList.toggle('hidden', !isAnnual);
+  const rf = el('st-refresh');
+  if (rf) rf.textContent = isAnnual ? '重新生成' : '重新统计';
 }
 
 /** 自定义范围：范围下拉切到「自定义日期」时显示两个自绘日期框 */
@@ -1051,6 +1059,13 @@ async function init() {
       syncCustomVisible();
       if (lastData) { setEmpty(false); render(lastData); }
       else load(false);
+    });
+    el('st-export-images')?.addEventListener('click', () => {
+      if (!lastAnnual || !lastAnnual.wrapped) {
+        toast('请先等待年度报告加载完成', true);
+        return;
+      }
+      exportWrappedAnnualImagesZip(lastAnnual, { privacy: getWrappedPrivacyState() });
     });
     el('st-export-annual')?.addEventListener('click', () => exportAnnualHtml(lastAnnual));
 

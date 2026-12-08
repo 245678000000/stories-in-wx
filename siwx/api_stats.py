@@ -15,7 +15,7 @@
 import re
 import traceback
 
-from flask import Blueprint, jsonify, request
+from flask import Blueprint, Response, jsonify, request
 
 from siwx import annual as _annual
 from siwx import logger as log
@@ -115,6 +115,7 @@ def refresh():
     try:
         _stats.clear_cache(account or None)
         _annual.clear_sns_cache(account or None)
+        _annual.clear_annual_cache(account or None)
         try:
             from siwx import annual_wrapped
             annual_wrapped.clear_wrapped_cache(account or None)
@@ -173,3 +174,50 @@ def annual_report():
         log.error("stats", f"[annual] account={account} year={year_raw} 失败: "
                            f"{type(e).__name__}: {e}\n{traceback.format_exc(limit=3)}")
         return jsonify({"error": f"{type(e).__name__}: {e}"}), 500
+
+
+@bp.post("/annual/export-images")
+def annual_export_images():
+    """将年度报告全部画幕并发渲染为 2x 高清 PNG 并打包为 ZIP 下载。"""
+    from urllib.parse import quote
+    from siwx import annual_render
+
+    data = request.get_json(silent=True) or {}
+    if not isinstance(data, dict):
+        return jsonify({"error": "请求体必须为 JSON 对象"}), 400
+    slides = data.get("slides") or []
+    css_text = str(data.get("css") or "")
+    privacy = bool(data.get("privacy", False))
+    try:
+        year = int(data.get("year") or 2026)
+    except (TypeError, ValueError):
+        year = 2026
+    if not (2011 <= year <= 2099):
+        year = 2026
+
+    try:
+        zip_bytes, manifest = annual_render.render_annual_images_zip(
+            slides=slides,
+            css_text=css_text,
+            year=year,
+            base_url=request.host_url,
+            privacy=privacy,
+        )
+    except ValueError as e:
+        return jsonify({"error": str(e)}), 400
+    except RuntimeError as e:
+        return jsonify({"error": str(e)}), 500
+    except Exception as e:
+        log.error("stats", f"[annual/export-images] 渲染失败: "
+                           f"{type(e).__name__}: {e}\n{traceback.format_exc(limit=3)}")
+        return jsonify({"error": f"导出高清图集失败：{e}"}), 500
+
+    suffix = "_隐私版" if privacy else ""
+    cn_name = f"微信年度报告_{year}_高清图集{suffix}.zip"
+    ascii_name = f"wechat-annual-{year}-images.zip"
+    resp = Response(zip_bytes, mimetype="application/zip")
+    resp.headers["Content-Disposition"] = (
+        f"attachment; filename=\"{ascii_name}\"; filename*=UTF-8''{quote(cn_name)}"
+    )
+    resp.headers["X-Image-Count"] = str(len(manifest))
+    return resp

@@ -6,19 +6,27 @@
 
 [![License](https://img.shields.io/badge/license-AGPL--3.0-blue.svg)](./LICENSE)
 [![Python](https://img.shields.io/badge/python-3.10%2B-3776AB.svg)](https://www.python.org/)
-[![Version](https://img.shields.io/badge/version-5.10.0-success.svg)](./version.json)
+[![Version](https://img.shields.io/badge/version-5.11.0-success.svg)](./version.json)
 [![Platform](https://img.shields.io/badge/platform-Windows%20%7C%20macOS%20%7C%20Linux-lightgrey.svg)](#平台支持)
 [![Docs](https://img.shields.io/badge/docs-siwx--docs.vercel.app-175fe0.svg)](https://siwx-docs.vercel.app)
 
-[增强亮点](#增强版亮点-v5100) · [快速开始](#快速开始) · [在线文档](https://siwx-docs.vercel.app) · [核心功能](#核心功能) · [朋友圈](#朋友圈) · [MCP 接入](#让-ai-读取你的聊天记录mcp) · [免责声明](#免责声明--法律声明)
+[增强亮点](#增强版亮点-v5110) · [快速开始](#快速开始) · [在线文档](https://siwx-docs.vercel.app) · [核心功能](#核心功能) · [朋友圈](#朋友圈) · [MCP 接入](#让-ai-读取你的聊天记录mcp) · [免责声明](#免责声明--法律声明)
 
 </div>
 
 > **上游致谢与开源协议说明**：本仓库基于优秀开源项目 **[ImUpXuu/SIWX](https://github.com/ImUpXuu/SIWX)** 二次开发，沿用 **[AGPL-3.0](./LICENSE)** 开源协议，保留全部原作者版权与免责声明。
 
-## 增强版亮点（v5.10.0）
+## 增强版亮点（v5.11.0）
 
 在上游完整能力的基础上，本版本新增以下本地原生体验与深度功能（全部 100% 本地只读，不上传任何隐私数据）：
+
+- **📌 朋友圈永久留档监控（防「仅3天/半年可见」过期与删圈）** — 支持在「朋友圈」顶栏 `📌 留档监控` 批量勾选重点监控好友（或在任意动态 `···` 一键关注），跟随实时同步自动将新动态、点赞与评论只增不删地写入独立永久归档库，并后台静默抢存高清原图/视频/实况照片防微信 CDN 过期裂图；原动态过期或被删除后仍无缝合流显示并标注 `📌 已留档 · 原动态已过期/删除`，完整支持离线浏览与 Word/PDF 导出（纯本地只读，零封号风险）。
+
+- **📄 朋友圈 & 聊天记录原生 Word (.docx) 与 PDF (.pdf) 导出** — 朋友圈导出与聊天记录导出中心全面新增 `Word (.docx)` 与 `PDF (.pdf)` 两种高频文档格式：纯 Python 标准库零依赖生成标准 OOXML `.docx`（兼容 Word/WPS/Pages，支持勾选媒体直接按相册网格内嵌高清原图、引用卡片、互动框与自动页码），同步支持 A4 专版无水印中文矢量 `.pdf` 导出。
+
+- **🖼️ 年度报告 8 张高清图片集 (ZIP) + 永久快照秒开** — 年度报告首次生成后自动持久化成品快照，此后无论实时同步来新消息、切页还是重启软件均毫秒秒开（仅主动点「重新生成」时重算）；新增 `🖼️ 导出图片集 (ZIP)`，一键并发渲染全部 7 幕独立 2x Retina 高清 PNG + 第 8 张完整七幕纵向典藏长图并自动联动「隐私打码」开关。
+
+- **📝 微信收藏笔记（WeNote）内嵌原图与引用全面修复** — 解析 `image_hardlink_info_v4` protobuf 子目录，完整还原群聊/私聊转发的微信收藏笔记正文、内嵌高清原图（支持全屏灯箱预览）以及被引用时的摘要显示。
 
 - **🔄 启动与定时自动检查更新** — 后台守护线程启动后自动静默检查本仓库最新 Release（默认每 6 小时复查，支持「每次启动 / 6h / 24h / 每周」自定义与一键关闭）；发现新版本自动亮起侧边栏提示胶囊、设置角标与右上角无打扰浮卡，支持打包客户端一键校验 SHA-256 自动升级重启、跳过/恢复指定版本及源码版直达 Release 与复制 `git pull`。
 

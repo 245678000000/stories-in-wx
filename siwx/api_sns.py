@@ -17,6 +17,7 @@ from flask import (Blueprint, Response, jsonify, request,
 from siwx import logger as log
 from siwx import paths
 from siwx import sns
+from siwx import sns_archive
 from siwx import sns_cdn
 from siwx import validate
 
@@ -160,81 +161,162 @@ def timeline():
     before = request.args.get("before_tid")
     keyword = (request.args.get("keyword") or "").strip().lower()
     user = (request.args.get("username") or "").strip()
+    only_archived = request.args.get("only_archived") in ("1", "true", "yes")
     start_ts, end_ts = _ts_arg("start"), _ts_arg("end", end=True)
+    before_int = None
+    if before:
+        try:
+            before_int = int(before)
+        except ValueError:
+            return jsonify({"error": "before_tid 无效"}), 400
+
+    # 时间范围：tid 内含毫秒时间戳，直接下推成 tid 区间（比解析 XML 再过滤快得多）
+    lo, hi = sns.ts_to_tid_bounds(start_ts, end_ts)
+    if lo is not None and hi is not None and (lo >= 0) != (hi >= 0):
+        lo = hi = None      # 跨 2004-11 的正负分界（SNS 不可能）→ 回退 Python 过滤
+
     rows = []
-    con = sqlite3.connect(f"file:{db}?mode=ro", uri=True)
-    con.text_factory = bytes
-    try:
-        # 发布者过滤下推到 SQL（user_name 列），否则「取 N 条候选再过滤」
-        # 会让冷门好友每页只剩几条，用户要翻很多页。关键词仍需解析 XML。
-        where, args = [], []
-        if user:
-            where.append("user_name = ?")
-            args.append(user)
-        if before:
-            try:
-                where.append("tid < ?")
-                args.append(int(before))
-            except ValueError:
-                return jsonify({"error": "before_tid 无效"}), 400
-        # 时间范围：tid 内含毫秒时间戳，直接下推成 tid 区间（比解析 XML 再过滤快得多）
-        lo, hi = sns.ts_to_tid_bounds(start_ts, end_ts)
-        if lo is not None and hi is not None and (lo >= 0) != (hi >= 0):
-            lo = hi = None      # 跨 2004-11 的正负分界（SNS 不可能）→ 回退 Python 过滤
-        if lo is not None:
-            where.append("tid >= ?")
-            args.append(lo)
-        if hi is not None:
-            where.append("tid <= ?")
-            args.append(hi)
-        sql = ("SELECT tid, user_name, content FROM SnsTimeLine"
-               + (" WHERE " + " AND ".join(where) if where else ""))
-        sql += " ORDER BY tid DESC"
-        # 无关键词：直接 LIMIT，走主键索引。
-        # 有关键词：关键字可能只出现在卡片字段/媒体描述里（contentDesc 常为空），
-        # SQL 无法过滤，只能逐条解析；命中 limit 条即停，另设扫描上限兜底
-        # （实测 0.19ms/条，5000 条约 1s，全库 5684 条）。
-        # 多取 1 条仅用于判断「上限之外还有没有更早的数据」，避免恰好扫满上限
-        # 时把「确实扫到底了」误报成截断。
-        if keyword:
-            sql += " LIMIT ?"
-            args.append(KEYWORD_MAX_SCAN + 1)
-        else:
-            sql += " LIMIT ?"
-            args.append(limit)
-        scanned = 0
-        parsed_fail = 0
-        last_scanned_tid = None
-        scan_capped = False
-        for tid, who, content in con.execute(sql, args):
+    scanned = 0
+    parsed_fail = 0
+    last_scanned_tid = None
+    scan_capped = False
+
+    if only_archived:
+        arch_limit = (KEYWORD_MAX_SCAN + 1) if keyword else limit
+        arch_rows = sns_archive.query_archived_rows(
+            account,
+            user=user or None,
+            before_tid=before_int,
+            lo_tid=lo,
+            hi_tid=hi,
+            limit=arch_limit,
+            desc=True,
+        )
+        for tid, who_s, content_b, miss, fseen in arch_rows:
             if keyword and scanned >= KEYWORD_MAX_SCAN:
-                # 多取的那一条：本轮不解析，只标记「还有更早的数据没扫」
                 scan_capped = True
                 break
             scanned += 1
             last_scanned_tid = tid
             ts_sec = sns.sns_id_to_seconds(tid)
-            # 时间范围兜底（正常已下推到 SQL；仅正负分界那种异常区间才生效）
             if start_ts is not None and ts_sec < start_ts:
                 continue
             if end_ts is not None and ts_sec > end_ts:
                 continue
-            feed = sns.parse_timeline(content)
+            feed = sns.parse_timeline(content_b)
             if feed is None:
-                # 解析失败的动态静默消失（实测全库约 0.3% 失败率）
                 parsed_fail += 1
                 continue
-            feed.update(tid=tid, ts_ms=sns.sns_id_to_ms(tid), ts=ts_sec,
-                        user_name=(who or b"").decode("utf-8", "replace") if isinstance(who, bytes) else (who or ""))
-            # 关键词匹配卡片文本（标题/歌手/视频号昵称/位置/媒体描述），
-            # 不只看 contentDesc —— 实测卡片类动态的 contentDesc 常为空。
+            feed.update(
+                tid=tid, ts_ms=sns.sns_id_to_ms(tid), ts=ts_sec,
+                user_name=who_s,
+                archived=True, missing_from_live=bool(miss), archived_at=fseen,
+            )
             if keyword and keyword not in sns.search_text(feed):
                 continue
             rows.append(feed)
             if len(rows) >= limit:
                 break
-    finally:
-        con.close()
+    else:
+        # 正常视图：合并微信当前 sns.db 与本地永久归档库（归档库独有的已过期/已删除动态自动无缝合流）
+        live_rows = []
+        con = sqlite3.connect(f"file:{db}?mode=ro", uri=True)
+        con.text_factory = bytes
+        try:
+            where, args = [], []
+            if user:
+                where.append("user_name = ?")
+                args.append(user)
+            if before_int is not None:
+                where.append("tid < ?")
+                args.append(before_int)
+            if lo is not None:
+                where.append("tid >= ?")
+                args.append(lo)
+            if hi is not None:
+                where.append("tid <= ?")
+                args.append(hi)
+            sql = ("SELECT tid, user_name, content FROM SnsTimeLine"
+                   + (" WHERE " + " AND ".join(where) if where else ""))
+            sql += " ORDER BY tid DESC"
+            if keyword:
+                sql += " LIMIT ?"
+                args.append(KEYWORD_MAX_SCAN + 1)
+            else:
+                sql += " LIMIT ?"
+                args.append(limit)
+            for tid, who, content in con.execute(sql, args):
+                if keyword and scanned >= KEYWORD_MAX_SCAN:
+                    scan_capped = True
+                    break
+                scanned += 1
+                last_scanned_tid = tid
+                ts_sec = sns.sns_id_to_seconds(tid)
+                if start_ts is not None and ts_sec < start_ts:
+                    continue
+                if end_ts is not None and ts_sec > end_ts:
+                    continue
+                feed = sns.parse_timeline(content)
+                if feed is None:
+                    parsed_fail += 1
+                    continue
+                feed.update(tid=tid, ts_ms=sns.sns_id_to_ms(tid), ts=ts_sec,
+                            user_name=(who or b"").decode("utf-8", "replace") if isinstance(who, bytes) else (who or ""))
+                if keyword and keyword not in sns.search_text(feed):
+                    continue
+                live_rows.append(feed)
+                if len(live_rows) >= limit:
+                    break
+        finally:
+            con.close()
+
+        # 从归档库取出可能已从微信原库消失（三天过期/删除）的同区间候选，按 tid 降序无缝融合
+        arch_rows = sns_archive.query_archived_rows(
+            account,
+            user=user or None,
+            before_tid=before_int,
+            lo_tid=lo,
+            hi_tid=hi,
+            limit=(KEYWORD_MAX_SCAN if keyword else limit),
+            desc=True,
+        )
+        if arch_rows:
+            live_tid_set = {int(r["tid"]) for r in live_rows}
+            extra_feeds = []
+            for tid, who_s, content_b, miss, fseen in arch_rows:
+                if tid in live_tid_set:
+                    continue
+                ts_sec = sns.sns_id_to_seconds(tid)
+                if start_ts is not None and ts_sec < start_ts:
+                    continue
+                if end_ts is not None and ts_sec > end_ts:
+                    continue
+                feed = sns.parse_timeline(content_b)
+                if feed is None:
+                    continue
+                feed.update(
+                    tid=tid, ts_ms=sns.sns_id_to_ms(tid), ts=ts_sec,
+                    user_name=who_s,
+                    archived=True, missing_from_live=True, archived_at=fseen,
+                )
+                if keyword and keyword not in sns.search_text(feed):
+                    continue
+                extra_feeds.append(feed)
+            merged = live_rows + extra_feeds
+            merged.sort(key=lambda x: int(x["tid"]), reverse=True)
+            rows = merged[:limit]
+        else:
+            rows = live_rows
+
+        # 给返回列表批量补充归档状态标记（供前端显示「已留档」标签）
+        if rows:
+            amap = sns_archive.get_archived_meta_map(account, [int(r["tid"]) for r in rows])
+            for r in rows:
+                info = amap.get(int(r["tid"]))
+                if info is not None:
+                    r["archived"] = True
+                    r.setdefault("missing_from_live", bool(info[0]))
+                    r["archived_at"] = info[1]
     # 游标语义：
     # * 命中达到 limit：next_before_tid 取最后一条**命中**（与旧行为一致）；
     # * 关键词命中不足但已扫满上限：has_more=true、truncated=true，
@@ -278,12 +360,29 @@ def detail():
     finally:
         con.close()
     if not row:
-        return jsonify({"error": "动态不存在"}), 404
+        # 微信原库已过期/删除时，自动从本地永久归档库回退读取详情
+        arch = sns_archive.get_archived_detail(account, tid)
+        if arch is None:
+            return jsonify({"error": "动态不存在"}), 404
+        _atid, awho, ablob, amiss, afseen = arch
+        feed = sns.parse_timeline(ablob)
+        if feed is None:
+            return jsonify({"error": "动态 XML 无法解析"}), 422
+        feed.update(
+            tid=tid, ts_ms=sns.sns_id_to_ms(tid), ts=sns.sns_id_to_seconds(tid),
+            user_name=awho, archived=True, missing_from_live=True, archived_at=afseen,
+        )
+        return jsonify({"post": _feed_json(feed)})
     feed = sns.parse_timeline(row[2])
     if feed is None:
         return jsonify({"error": "动态 XML 无法解析"}), 422
     feed.update(tid=tid, ts_ms=sns.sns_id_to_ms(tid), ts=sns.sns_id_to_seconds(tid),
                 user_name=(row[1] or b"").decode("utf-8", "replace") if isinstance(row[1], bytes) else (row[1] or ""))
+    amap = sns_archive.get_archived_meta_map(account, [tid])
+    if tid in amap:
+        feed["archived"] = True
+        feed["missing_from_live"] = bool(amap[tid][0])
+        feed["archived_at"] = amap[tid][1]
     return jsonify({"post": _feed_json(feed)})
 
 
@@ -372,6 +471,33 @@ def friends():
     except ValueError:
         limit = 200
     rows = sns.iter_authors(db, limit=limit)
+    # 融合永久归档库作者：即使某好友动态在微信里 3 天后全过期归零，仍保留在列表中可翻阅
+    arch_authors = sns_archive.iter_archived_authors(account)
+    if arch_authors:
+        by_un = {r["username"]: r for r in rows}
+        for aa in arch_authors:
+            un = aa["username"]
+            if un in by_un:
+                rec = by_un[un]
+                rec["archived_count"] = aa["count"]
+                rec["missing_count"] = aa["missing_count"]
+                if aa["missing_count"]:
+                    rec["count"] = int(rec.get("count") or 0) + int(aa["missing_count"])
+                if aa["first_ts"] and (not rec.get("first_ts") or aa["first_ts"] < rec["first_ts"]):
+                    rec["first_ts"] = aa["first_ts"]
+                if aa["last_ts"] and (not rec.get("last_ts") or aa["last_ts"] > rec["last_ts"]):
+                    rec["last_ts"] = aa["last_ts"]
+            else:
+                rows.append({
+                    "username": un,
+                    "count": aa["count"],
+                    "first_ts": aa["first_ts"],
+                    "last_ts": aa["last_ts"],
+                    "archived_count": aa["count"],
+                    "missing_count": aa["missing_count"],
+                })
+        rows.sort(key=lambda r: int(r.get("count") or 0), reverse=True)
+        rows = rows[:limit]
 
     acc_dir = _account_dir(account)
     if request.args.get("names", "1") != "0" and acc_dir:
@@ -505,6 +631,28 @@ def media():
                            sns_cdn.safe_url(url))
         return jsonify({"error": "只允许微信 CDN 地址（外链卡片不是可下载的媒体）",
                         "reason": "not-cdn"}), 400
+    # 1. 优先查账号永久归档媒体库（防微信 CDN token 过期，纯离线秒返；不建空目录）
+    if account and validate.valid_account(account):
+        arch_dir = sns_archive._archive_root() / f"{account}_media"
+        if arch_dir.is_dir():
+            arch_vid = sns_cdn.cached_video_file(arch_dir, url)
+            if arch_vid is not None:
+                from flask import send_file
+                resp = send_file(arch_vid, mimetype="video/mp4", conditional=True)
+                resp.headers["X-SIWX-SNS-Cached"] = "1"
+                resp.headers["X-SIWX-SNS-Archived"] = "1"
+                resp.headers["Cache-Control"] = "private, max-age=86400"
+                return resp
+            arch_hit = sns_archive.read_archived_media(account, url)
+            if arch_hit is not None:
+                raw_data, _ext, mime = arch_hit
+                data = sns_cdn.strip_wechat_tail(raw_data)
+                return Response(data, mimetype=mime, headers={
+                    "X-SIWX-SNS-Cached": "1",
+                    "X-SIWX-SNS-Archived": "1",
+                    "Cache-Control": "private, max-age=86400",
+                })
+
     cache = None
     acc_dir = _account_dir(account)
     if acc_dir:
@@ -537,3 +685,59 @@ def media():
         "X-SIWX-SNS-Cached": "1" if result.get("cached") else "0",
         "Cache-Control": "private, max-age=86400",
     })
+
+
+# ── 朋友圈永久留档监控 API ─────────────────────────────────────────
+
+@bp.get("/archive/status")
+def archive_status():
+    """获取朋友圈永久留档监控配置与归档统计。"""
+    account = (request.args.get("account") or "").strip()
+    if not account or not validate.valid_account(account):
+        return jsonify({"error": "缺少或无效的 account 参数"}), 400
+    return jsonify(sns_archive.get_status(account))
+
+
+@bp.post("/archive/config")
+def archive_config():
+    """保存朋友圈永久留档监控配置；开启时立即在后台执行一次补档与原图抢存。"""
+    data = request.get_json(silent=True) or {}
+    account = str(data.get("account") or "").strip()
+    if not account or not validate.valid_account(account):
+        return jsonify({"error": "缺少或无效的 account 参数"}), 400
+    cfg = sns_archive.save_config(account, data)
+    sync_res = None
+    if cfg.get("enabled") and (cfg.get("mode") == "all" or cfg.get("targets")):
+        sync_res = sns_archive.sync_account(account, notify=False, spawn_media=True)
+    st = sns_archive.get_status(account)
+    return jsonify({"ok": True, "sync": sync_res, **st})
+
+
+@bp.post("/archive/sync")
+def archive_sync_now():
+    """手动立即扫描 sns.db 执行一次补档并异步抢存未保存媒体。"""
+    data = request.get_json(silent=True) or {}
+    account = str(data.get("account") or "").strip()
+    if not account or not validate.valid_account(account):
+        return jsonify({"error": "缺少或无效的 account 参数"}), 400
+    res = sns_archive.sync_account(account, notify=False, spawn_media=True, force_even_disabled=True)
+    st = sns_archive.get_status(account)
+    return jsonify({"ok": bool(res.get("ok")), "sync": res, **st})
+
+
+@bp.post("/archive/toggle-target")
+def archive_toggle_target():
+    """快捷将某位好友加入或移出朋友圈永久留档监控名单。"""
+    data = request.get_json(silent=True) or {}
+    account = str(data.get("account") or "").strip()
+    username = str(data.get("username") or "").strip()
+    if not account or not validate.valid_account(account):
+        return jsonify({"error": "缺少或无效的 account 参数"}), 400
+    if not username:
+        return jsonify({"error": "缺少 username 参数"}), 400
+    cfg, added = sns_archive.toggle_target(account, username, auto_enable=True)
+    sync_res = None
+    if added and cfg.get("enabled"):
+        sync_res = sns_archive.sync_account(account, notify=False, spawn_media=True)
+    st = sns_archive.get_status(account)
+    return jsonify({"ok": True, "added": added, "sync": sync_res, **st})

@@ -247,9 +247,11 @@ def _extract_file_title(local_type, raw: str) -> str:
     """
     if local_type not in (6, 49) or not raw:
         return ""
-    # 合并转发记录内嵌的文件子项（dataitem）也带 fileext/totallen，
+    # 合并转发记录 / 微信收藏笔记内嵌的文件子项（dataitem）也带 fileext/totallen，
     # 整条记录不是文件消息——先排除，防把记录标题当文件名
-    if "<recordinfo>" in raw or re.search(r'<appmsg\b[^>]*\btype="19"', raw):
+    if ("<recordinfo>" in raw
+            or re.search(r'<appmsg\b[^>]*\btype="(?:19|24)"', raw)
+            or "<type>24</type>" in raw):
         return ""
     if not _FILE_MSG_RE.search(raw):
         return ""
@@ -990,7 +992,7 @@ def run_export(acc_out_dir: Path, account: str, chat: str, display: str,
         plugin_writer = _plugin_export_format(one_fmt)
         ext = {"json": "json", "html": "html", "txt": "txt", "csv": "csv",
                "markdown": "md", "toml": "toml", "sqlite": "db",
-               "xlsx": "xlsx"}.get(one_fmt)
+               "xlsx": "xlsx", "docx": "docx", "pdf": "pdf"}.get(one_fmt)
         if ext is None:
             # 插件格式：用插件声明的 ext，兜底回退 fmt 本身
             ext = (plugin_writer.ext if plugin_writer is not None else None) or one_fmt
@@ -1032,8 +1034,8 @@ def run_export(acc_out_dir: Path, account: str, chat: str, display: str,
             written = stream_export_csv(out_file, export_stream_with_media(), progress)
         elif one_fmt == "markdown":
             written = stream_export_md(out_file, session, export_stream_with_media(), progress)
-        elif one_fmt in ("toml", "sqlite", "xlsx"):
-            # 这些格式需要全量数据 → 降级为流式分批（每批 500 条）
+        elif one_fmt in ("toml", "sqlite", "xlsx", "docx", "pdf"):
+            # 这些格式需要全量数据或最终整体落盘 → 走批量写出链路
             written = _write_batch(out_file, one_fmt, session,
                                    acc_out_dir, chat, start_ts, end_ts, account, names, media_map, progress,
                                    stats=stats, want_messages=want_messages)
@@ -1324,6 +1326,14 @@ def _write_batch(path, fmt, session, acc_dir, chat, start_ts, end_ts, account, n
         return _write_xlsx_batch(
             path, acc_dir, chat, start_ts, end_ts, account, names,
             media_map, progress, stats, want_messages)
+    elif fmt == "docx":
+        return _write_docx_batch(
+            path, session, acc_dir, chat, start_ts, end_ts, account, names,
+            media_map, progress, stats, want_messages)
+    elif fmt == "pdf":
+        return _write_pdf_batch(
+            path, session, acc_dir, chat, start_ts, end_ts, account, names,
+            media_map, progress, stats, want_messages)
 
 
 def _toml_value(v) -> str:
@@ -1466,6 +1476,288 @@ def _write_xlsx_batch(path, acc_dir, chat, start_ts, end_ts, account, names, med
                         f"XLSX内容截断(>{XLSX_CELL_LIMIT}字) {stats.truncated}/{count} 条，"
                         f"换 JSON/HTML 格式可得全文", ring=False)
     return count
+
+
+_IMG_EXTS = {".jpg", ".jpeg", ".png", ".gif", ".webp", ".bmp"}
+
+
+def _chat_doc_meta(session: dict, media_map: dict) -> tuple[str, list[str]]:
+    """整理聊天记录 Word / PDF 顶部横幅标题与摘要信息。"""
+    display = str(session.get("displayName") or session.get("wxid") or "聊天记录")
+    kind = "群聊" if session.get("isGroup") else "私聊"
+    cnt = int(session.get("messageCount") or 0)
+    t1 = session.get("firstTimestamp")
+    t2 = session.get("lastTimestamp")
+    span = ""
+    if t1 and t2:
+        try:
+            s1 = datetime.fromtimestamp(t1).strftime("%Y-%m-%d")
+            s2 = datetime.fromtimestamp(t2).strftime("%Y-%m-%d")
+            span = f"{s1} 至 {s2}" if s1 != s2 else s1
+        except (OSError, ValueError, OverflowError):
+            span = ""
+    now_str = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+    lines = [f"会话类型：{kind}  ·  消息数：{cnt} 条" + (f"  ·  时间跨度：{span}" if span else "")]
+    lines.append(f"导出时间：{now_str}  ·  由「微信记忆 · Stories in WX」本地离线生成")
+    if not media_map:
+        lines.append("提示：勾选「媒体图片」导出后，聊天中的图片将直接内嵌到文档")
+    return f"{display} · 聊天记录", lines
+
+
+def _write_docx_batch(path, session, acc_dir, chat, start_ts, end_ts, account, names,
+                      media_map, progress, stats=None, want_messages=True) -> int:
+    """将聊天记录导出为标准 Word (.docx) 文档（支持日期分组、引用卡片与本地图片内嵌）。"""
+    from siwx import doc_export
+
+    title, meta_lines = _chat_doc_meta(session, media_map)
+    doc = doc_export.DocxBuilder(title=title)
+    doc.add_header_banner(title, meta_lines)
+
+    out_dir = Path(path).parent
+    count = 0
+    last_day = ""
+    msgs = (message_stream(acc_dir, chat, start_ts, end_ts, account, names)
+            if want_messages else ())
+    for msg in msgs:
+        _attach_media(msg, media_map)
+        if stats:
+            stats.observe(msg)
+        count += 1
+
+        ts = int(msg.get("createTime") or 0)
+        try:
+            dt = datetime.fromtimestamp(ts)
+            day_str = dt.strftime("%Y-%m-%d")
+            hms_str = dt.strftime("%H:%M:%S")
+        except (OSError, ValueError, OverflowError):
+            day_str, hms_str = "", str(ts)
+
+        if day_str and day_str != last_day:
+            doc.add_date_divider(day_str)
+            last_day = day_str
+
+        local_type = int(msg.get("localType") or 0)
+        content = str(msg.get("content") or "")
+        if local_type == 10000:
+            doc.add_paragraph(f"[系统提示 {hms_str}] {content}", color="7F8C84", size_pt=9, space_after=60)
+            continue
+
+        is_send = bool(msg.get("isSend"))
+        sender = str(msg.get("senderDisplayName") or ("我" if is_send else "对方"))
+        type_name = str(msg.get("typeName") or "")
+        badge = type_name if type_name and type_name not in ("文本", "text") else ""
+        doc.add_item_header(
+            sender,
+            hms_str,
+            badge=badge,
+            author_color=("079A4D" if is_send else "34527A"),
+            border_top=False,
+        )
+
+        quote = msg.get("quote")
+        if isinstance(quote, dict):
+            q_who = str(quote.get("displayName") or quote.get("sender") or "")
+            q_txt = str(quote.get("content") or "").strip()
+            if q_who or q_txt:
+                q_line = f"引用 {q_who}：{q_txt}" if q_who else f"引用：{q_txt}"
+                doc.add_quote_card([q_line], border_color="B7C4BC", fill_color="F5F7F6", text_color="5A6B60", size_pt=9)
+
+        if content:
+            doc.add_paragraph(content, color="1D2420", size_pt=10.5, indent_left=120, space_after=60)
+
+        link = msg.get("link")
+        if isinstance(link, dict):
+            lk_lines = []
+            if link.get("title"):
+                lk_lines.append(f"链接：{link['title']}")
+            if link.get("desc"):
+                lk_lines.append(str(link["desc"]))
+            lk_url = str(link.get("url") or "").strip()
+            if lk_url.startswith(("http://", "https://")):
+                lk_lines.append(lk_url)
+            if lk_lines:
+                doc.add_quote_card(lk_lines, border_color="07C160", fill_color="F4FAF6", size_pt=9.2)
+
+        mfile = msg.get("mediaFile")
+        if mfile:
+            mp = (out_dir / mfile).resolve()
+            if mp.is_file() and mp.suffix.lower() in _IMG_EXTS:
+                doc.add_images([mp], single_max_w_cm=11.5, single_max_h_cm=9.5)
+            else:
+                doc.add_paragraph(f"[附件] {mfile}", color="6A7A70", size_pt=9, indent_left=120, space_after=50)
+
+        if count % 500 == 0 and progress:
+            progress(0, f"正在生成 Word，已写入 {count} 条…")
+
+    doc.save(Path(path))
+    return count
+
+
+_CHAT_PDF_HEAD_TPL = """<!DOCTYPE html>
+<html lang="zh-CN"><head><meta charset="UTF-8">
+<title>{title}</title>
+<style>
+@page{{size:A4;margin:13mm 12mm 14mm 12mm}}
+*{{box-sizing:border-box}}
+html,body{{margin:0;padding:0;background:#fff;color:#18201b;
+ font:12.5px/1.62 -apple-system,BlinkMacSystemFont,"PingFang SC","Microsoft YaHei","Noto Sans SC",sans-serif;
+ -webkit-print-color-adjust:exact;print-color-adjust:exact}}
+.doc-banner{{padding:13px 16px;margin-bottom:14px;border-left:4px solid #07c160;
+ background:#f3f8f5;border-radius:0 8px 8px 0}}
+.doc-banner h1{{margin:0 0 5px;font-size:19px;line-height:1.3;color:#111a14}}
+.doc-banner .meta{{color:#4b5e52;font-size:11px;line-height:1.6}}
+.day{{text-align:center;margin:14px 0 9px}}
+.day span{{display:inline-block;padding:2px 11px;border-radius:999px;
+ background:#f0f3f1;color:#5a6b60;font-size:11px;font-weight:600}}
+.sys{{text-align:center;color:#839087;font-size:11px;margin:6px 0}}
+.msg{{margin:0 0 8px;padding:9px 12px;border-radius:9px;border:1px solid #e4eae6;
+ background:#fff;break-inside:avoid;page-break-inside:avoid}}
+.msg--me{{background:#f2fbf5;border-color:#cfead9}}
+.msg--long{{break-inside:auto;page-break-inside:auto}}
+.mhead{{display:flex;justify-content:space-between;align-items:baseline;gap:8px;margin-bottom:4px}}
+.msender{{font-weight:700;font-size:12.5px;color:#34527a}}
+.msg--me .msender{{color:#079a4d}}
+.mbadge{{display:inline-block;margin-left:6px;padding:0 5px;border-radius:4px;
+ background:#eef2ef;color:#5a6b60;font-size:10px;font-weight:500}}
+.mtime{{color:#829087;font-size:11px;white-space:nowrap}}
+.mquote{{margin:4px 0 6px;padding:5px 9px;border-left:3px solid #bcc8c0;
+ background:#f5f7f6;border-radius:0 5px 5px 0;color:#58685e;font-size:11.5px;white-space:pre-wrap;word-break:break-word}}
+.mbody{{white-space:pre-wrap;word-break:break-word;font-size:12.5px;color:#1b231e}}
+.mlink{{margin-top:6px;padding:6px 9px;border-left:3px solid #07c160;background:#f5faf7;
+ border-radius:0 6px 6px 0;font-size:11.5px;color:#334239}}
+.mlink b{{display:block;color:#1b2b21}}
+.mimg{{margin-top:6px}}
+.mimg img{{max-width:340px;max-height:300px;border-radius:6px;display:block;border:1px solid #e5ebe7}}
+.mfile{{display:inline-block;margin-top:6px;padding:3px 8px;border-radius:5px;
+ background:#f3f5f4;border:1px solid #e2e7e4;color:#5b6b61;font-size:11px}}
+.wx-face{{width:16px;height:16px;vertical-align:-3px;margin:0 1px}}
+</style></head><body>
+"""
+
+_CHAT_FACE_RE = re.compile(r"\[[^\[\]\n]{1,20}\]")
+
+
+def _chat_face_html(text: str, face_uris: dict) -> str:
+    s = _html.escape(text or "")
+    if not s or not face_uris:
+        return s
+
+    def _sub(m):
+        tok = m.group(0)
+        uri = face_uris.get(tok)
+        if not uri:
+            return tok
+        alt = _html.escape(tok)
+        return f'<img class="wx-face" alt="{alt}" src="{uri}">'
+
+    return _CHAT_FACE_RE.sub(_sub, s)
+
+
+def _write_pdf_batch(path, session, acc_dir, chat, start_ts, end_ts, account, names,
+                     media_map, progress, stats=None, want_messages=True) -> int:
+    """将聊天记录排版为 A4 矢量中文 PDF 文档（支持微信小黄脸与本地图片渲染）。"""
+    from siwx import doc_export, wx_faces
+
+    title, meta_lines = _chat_doc_meta(session, media_map)
+    out_dir = Path(path).parent
+    raw_msgs: list[dict] = []
+    faces_used: set[str] = set()
+    msgs = (message_stream(acc_dir, chat, start_ts, end_ts, account, names)
+            if want_messages else ())
+    for msg in msgs:
+        _attach_media(msg, media_map)
+        if stats:
+            stats.observe(msg)
+        faces_used |= wx_faces.used_from_message(msg)
+        raw_msgs.append(msg)
+        if len(raw_msgs) % 1000 == 0 and progress:
+            progress(0, f"准备 PDF 排版，已读取 {len(raw_msgs)} 条…")
+
+    face_uris = wx_faces.datauris(faces_used) if faces_used else {}
+    parts = [
+        _CHAT_PDF_HEAD_TPL.format(title=_html.escape(title)),
+        '<header class="doc-banner">',
+        f'<h1>{_html.escape(title)}</h1>',
+        "".join(f'<div class="meta">{_html.escape(ln)}</div>' for ln in meta_lines),
+        "</header>",
+    ]
+
+    last_day = ""
+    for msg in raw_msgs:
+        ts = int(msg.get("createTime") or 0)
+        try:
+            dt = datetime.fromtimestamp(ts)
+            day_str = dt.strftime("%Y-%m-%d")
+            hms_str = dt.strftime("%H:%M:%S")
+        except (OSError, ValueError, OverflowError):
+            day_str, hms_str = "", str(ts)
+
+        if day_str and day_str != last_day:
+            parts.append(f'<div class="day"><span>{_html.escape(day_str)}</span></div>')
+            last_day = day_str
+
+        local_type = int(msg.get("localType") or 0)
+        content = str(msg.get("content") or "")
+        if local_type == 10000:
+            parts.append(f'<div class="sys">{_html.escape(hms_str)} · {_html.escape(content)}</div>')
+            continue
+
+        is_send = bool(msg.get("isSend"))
+        sender = str(msg.get("senderDisplayName") or ("我" if is_send else "对方"))
+        type_name = str(msg.get("typeName") or "")
+        badge = (
+            f'<span class="mbadge">{_html.escape(type_name)}</span>'
+            if type_name and type_name not in ("文本", "text") else ""
+        )
+        cls = "msg"
+        if is_send:
+            cls += " msg--me"
+        if len(content) > 500:
+            cls += " msg--long"
+
+        parts.append(f'<section class="{cls}">')
+        parts.append(
+            f'<div class="mhead"><span class="msender">{_html.escape(sender)}{badge}</span>'
+            f'<span class="mtime">{_html.escape(hms_str)}</span></div>'
+        )
+
+        quote = msg.get("quote")
+        if isinstance(quote, dict):
+            q_who = str(quote.get("displayName") or quote.get("sender") or "")
+            q_txt = str(quote.get("content") or "").strip()
+            if q_who or q_txt:
+                q_line = f"引用 {q_who}：{q_txt}" if q_who else f"引用：{q_txt}"
+                parts.append(f'<div class="mquote">{_chat_face_html(q_line, face_uris)}</div>')
+
+        if content:
+            parts.append(f'<div class="mbody">{_chat_face_html(content, face_uris)}</div>')
+
+        link = msg.get("link")
+        if isinstance(link, dict) and (link.get("title") or link.get("desc")):
+            lk_t = _html.escape(str(link.get("title") or "分享链接"))
+            lk_d = _html.escape(str(link.get("desc") or ""))
+            lk_u = str(link.get("url") or "").strip()
+            u_html = f'<div>{_html.escape(lk_u)}</div>' if lk_u.startswith(("http://", "https://")) else ""
+            parts.append(f'<div class="mlink"><b>{lk_t}</b><div>{lk_d}</div>{u_html}</div>')
+
+        mfile = msg.get("mediaFile")
+        if mfile:
+            mp = (out_dir / mfile).resolve()
+            if mp.is_file() and mp.suffix.lower() in _IMG_EXTS:
+                parts.append(f'<div class="mimg"><img src="{_html.escape(mfile, quote=True)}" alt=""></div>')
+            else:
+                parts.append(f'<div class="mfile">附件：{_html.escape(mfile)}</div>')
+
+        parts.append("</section>\n")
+
+    parts.append("</body></html>\n")
+    doc_export.render_html_to_pdf(
+        "".join(parts),
+        Path(path),
+        base_dir=out_dir,
+        progress=(lambda msg_txt: progress(0, msg_txt)) if progress else None,
+    )
+    return len(raw_msgs)
 
 
 def run_export_multi(acc_out_dir: Path, account: str, chats: list,

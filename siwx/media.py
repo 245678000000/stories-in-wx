@@ -495,8 +495,30 @@ def candidate_keys(wxid_full: str):
 
 # ── 路径解析：消息 md5 → 磁盘 .dat ──────────────────────────────────
 
+def _extract_hardlink_subdir(extra) -> str:
+    """提取 image_hardlink_info_v4.extra_buffer 中 protobuf field 1（Rec 子目录名）。
+
+    WeChat 4.x 合并转发与微信收藏笔记的内嵌图片（hardlink type=4）落盘在
+    msg/attach/<dir1>/<dir2>/Rec/<16位hex>/Img/<file_name>[.dat]，其中
+    16 位目录名保存在 extra_buffer 的 field 1（0x0A <len> <ascii>）。
+    """
+    if not extra or not isinstance(extra, (bytes, bytearray, memoryview)):
+        return ""
+    b = bytes(extra)
+    if len(b) >= 3 and b[0] == 0x0A:
+        ln = b[1]
+        if 4 <= ln <= 64 and len(b) >= 2 + ln:
+            try:
+                s = b[2:2 + ln].decode("ascii")
+            except UnicodeDecodeError:
+                return ""
+            if re.fullmatch(r"[0-9A-Za-z_-]{4,64}", s):
+                return s
+    return ""
+
+
 def resolve_image_path(acc_out_dir: Path, md5: str, wxid: str = None):
-    """hardlink 链路：md5 → (file_name, dir1, dir2) → 绝对路径。"""
+    """hardlink 链路：md5 → (file_name, dir1, dir2, extra_buffer) → 绝对路径。"""
     hl = acc_out_dir / "hardlink" / "hardlink.db"
     if not hl.is_file() or not md5 or len(md5) != 32:
         # 审计 §4.4：hardlink 链路不可用此前全静默
@@ -508,14 +530,26 @@ def resolve_image_path(acc_out_dir: Path, md5: str, wxid: str = None):
         return []
     conn = sqlite3.connect(hl)
     try:
-        rows = conn.execute(
-            "SELECT file_name, dir1, dir2 FROM image_hardlink_info_v4 "
-            "WHERE md5=? OR file_name LIKE ? "
-            "ORDER BY CASE WHEN file_name LIKE '%\\_t\\_%' ESCAPE '\\' THEN 2 "
-            "WHEN file_name LIKE '%\\_h%' ESCAPE '\\' THEN 3 ELSE 1 END",
-            (md5, md5 + "%")).fetchall()
+        try:
+            rows = conn.execute(
+                "SELECT file_name, dir1, dir2, extra_buffer FROM image_hardlink_info_v4 "
+                "WHERE md5=? OR file_name LIKE ? "
+                "ORDER BY CASE WHEN file_name LIKE '%\\_t\\_%' ESCAPE '\\' THEN 2 "
+                "WHEN file_name LIKE '%\\_h%' ESCAPE '\\' THEN 3 ELSE 1 END",
+                (md5, md5 + "%")).fetchall()
+        except sqlite3.OperationalError:
+            # 兼容精简/旧结构表（无 extra_buffer 列）
+            rows = [
+                (fn, d1, d2, b"")
+                for fn, d1, d2 in conn.execute(
+                    "SELECT file_name, dir1, dir2 FROM image_hardlink_info_v4 "
+                    "WHERE md5=? OR file_name LIKE ? "
+                    "ORDER BY CASE WHEN file_name LIKE '%\\_t\\_%' ESCAPE '\\' THEN 2 "
+                    "WHEN file_name LIKE '%\\_h%' ESCAPE '\\' THEN 3 ELSE 1 END",
+                    (md5, md5 + "%")).fetchall()
+            ]
         dir_ids = set()
-        for _fn, d1, d2 in rows:
+        for _fn, d1, d2, _ex in rows:
             if d1:
                 dir_ids.add(d1)
             if d2:
@@ -532,9 +566,26 @@ def resolve_image_path(acc_out_dir: Path, md5: str, wxid: str = None):
 
     wxid = wxid or ""
     out = []
-    for file_name, d1, d2 in rows:
+    for file_name, d1, d2, extra_buf in rows:
         d1n, d2n = names.get(d1, ""), names.get(d2, "")
         base = Path(storage_root) / wxid / "msg" / "attach"
+        rec_dir = _extract_hardlink_subdir(extra_buf)
+        if rec_dir:
+            # 合并转发 / 收藏笔记内嵌图片：msg/attach/<dir1>/<dir2>/Rec/<rec_dir>/Img/<file_name>
+            rec_base = base / d1n / d2n / "Rec" / rec_dir
+            for cand in (
+                rec_base / "Img" / file_name,
+                rec_base / "Img" / (file_name + ".dat"),
+                rec_base / "Img" / (file_name + "_h"),
+                rec_base / "Img" / (file_name + "_h.dat"),
+                rec_base / "Img" / (file_name + "_t"),
+                rec_base / "Img" / (file_name + "_t.dat"),
+                rec_base / "F" / file_name,
+                rec_base / "F" / (file_name + ".dat"),
+                rec_base / file_name,
+                rec_base / (file_name + ".dat"),
+            ):
+                out.append(cand)
         for cand in (
             base / d1n / d2n / "Img" / file_name,
             base / d1n / d2n / "Img" / (file_name + ".dat"),
@@ -1059,7 +1110,13 @@ def get_image(account: str, md5: str, acc_out_dir: Path,
                             return r
                     last_err = "V1 解密失败"
                 else:
-                    # V0：单字节 XOR 自动检测（按已知图像首字节推导）
+                    # 明文图片（如收藏笔记 Rec/Img 下的明文 PNG/JPEG/GIF/WEBP）直接返回，
+                    # 否则走 V0 单字节 XOR 自动检测与 wxgf 兜底解码
+                    plain_ext, _plain_ct = _image_sig(data)
+                    if plain_ext and _plausible_image(data):
+                        r = _emit(data, plain_ext)
+                        if r[0] is not None:
+                            return r
                     for known, ext, ctype in _IMAGE_SIGS:
                         xk = data[0] ^ known[0]
                         body = data.translate(_xor_table(xk))
@@ -1068,6 +1125,11 @@ def get_image(account: str, md5: str, acc_out_dir: Path,
                             r = _emit(body, ext2)
                             if r[0] is not None:
                                 return r
+                    body_any, ctype_any = _decrypt_any(data, wxid)
+                    if body_any and _plausible_image(body_any):
+                        r = _emit(body_any, ctype_any.split("/")[1])
+                        if r[0] is not None:
+                            return r
                     last_err = "未知格式"
             except OSError as e:
                 _media_logger.detailed(

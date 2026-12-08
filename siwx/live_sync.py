@@ -502,6 +502,12 @@ def check_once(debounce: bool = True, force_initial: bool = False) -> dict:
                         live_alerts.on_sync_updated(wxid, ok_rels, is_initial=is_first)
                     except Exception:
                         pass
+                    # 朋友圈永久留档监控：sns.db 更新时增量保存关注好友动态并抢存原图
+                    try:
+                        from siwx import sns_archive
+                        sns_archive.on_sync_updated(wxid, ok_rels, is_initial=is_first)
+                    except Exception:
+                        pass
                 elif is_first:
                     # 首次启动即便全部命中缓存，也静默建立一次防撤回近期指纹与联系人基线
                     try:
@@ -512,6 +518,11 @@ def check_once(debounce: bool = True, force_initial: bool = False) -> dict:
                     try:
                         from siwx import live_alerts
                         live_alerts.init_account_watermark(wxid)
+                    except Exception:
+                        pass
+                    try:
+                        from siwx import sns_archive
+                        sns_archive.on_sync_updated(wxid, ["sns/sns.db"], is_initial=True)
                     except Exception:
                         pass
         finally:

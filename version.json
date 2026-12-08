@@ -1,12 +1,12 @@
 {
-  "version": "5.10.0",
-  "date": "2026-12-08 06:58:50",
-  "notes": "v5.10.0: 启动与定时自动检查更新 + 侧边栏与全局无打扰提醒浮卡 + 修正官方更新源",
+  "version": "5.11.0",
+  "date": "2026-12-08 21:35:00",
+  "notes": "v5.11.0: 朋友圈永久留档监控（防3天/半年可见过期与删圈+自动抢存原图） + 朋友圈与聊天记录 Word/PDF 导出 + 年度报告8张高清图集ZIP与永久缓存 + 微信收藏笔记图文与引用修复",
   "assets": {
-    "windows": "https://github.com/245678000000/stories-in-wx/releases/download/v5.10.0/stories-in-wx-v5.10.0-windows-x64.exe",
-    "macos_dmg": "https://github.com/245678000000/stories-in-wx/releases/download/v5.10.0/stories-in-wx-v5.10.0-macos.dmg"
+    "windows": "https://github.com/245678000000/stories-in-wx/releases/download/v5.11.0/stories-in-wx-v5.11.0-windows-x64.exe",
+    "macos_dmg": "https://github.com/245678000000/stories-in-wx/releases/download/v5.11.0/stories-in-wx-v5.11.0-macos.dmg"
   },
-  "sha256": "https://github.com/245678000000/stories-in-wx/releases/download/v5.10.0/SHA256SUMS.txt",
+  "sha256": "https://github.com/245678000000/stories-in-wx/releases/download/v5.11.0/SHA256SUMS.txt",
   "update_scripts": {
     "windows": "https://raw.gh.1s.fan/245678000000/stories-in-wx/main/scripts/update_win.bat",
     "macos": "https://raw.gh.1s.fan/245678000000/stories-in-wx/main/scripts/update_mac.sh"

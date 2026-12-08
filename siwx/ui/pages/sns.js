@@ -175,6 +175,8 @@ const FMT_OPTIONS = [
   { value: 'json', label: 'JSON' },
   { value: 'markdown', label: 'Markdown' },
   { value: 'html', label: 'HTML' },
+  { value: 'docx', label: 'Word (.docx)' },
+  { value: 'pdf', label: 'PDF (.pdf)' },
   { value: 'txt', label: 'TXT' },
 ];
 
@@ -203,7 +205,20 @@ const store = Vue.reactive({
   rangeKey: 'all',
   rangeLabel: '全部时间',
 
-  pops: { range: false, user: false, export: false },
+  pops: { range: false, user: false, export: false, archive: false },
+  onlyArchived: false,
+  archiveCfg: {
+    enabled: false, mode: 'selected', targets: [],
+    auto_media: true, want_images: true, want_videos: true, want_livephotos: true, notify_new: false,
+  },
+  archiveDraft: {
+    enabled: false, mode: 'selected', targets: [],
+    auto_media: true, want_images: true, want_videos: true, want_livephotos: true, notify_new: false,
+  },
+  archiveStats: { total_posts: 0, missing_posts: 0, media_files: 0, media_total: 0, media_saved: 0, by_user: {} },
+  archiveMediaRunning: false,
+  archiveUserQuery: '',
+  archiveBusy: false,
   draft: { start: null, end: null },
   cal: { y: 0, m: 0, jump: null },
   userQuery: '',
@@ -516,13 +531,24 @@ const SnsPost = {
         { label: '复制动态 ID', onClick: () => this.copyId() },
       ];
       if (authorUn) {
+        const isMonitored = !!(store.archiveCfg.enabled && (
+          store.archiveCfg.mode === 'all' || (store.archiveCfg.targets || []).includes(authorUn)
+        ));
+        items.push({
+          label: isMonitored
+            ? `取消监控「${authorNm.slice(0, 8)}」的朋友圈留档`
+            : `📌 监控「${authorNm.slice(0, 8)}」的朋友圈（防3天过期）`,
+          onClick: () => {
+            if (vm && vm.quickToggleArchiveTarget) vm.quickToggleArchiveTarget(authorUn, authorNm);
+          },
+        });
         items.push({
           label: `导出「${authorNm.slice(0, 10)}」的全部朋友圈`,
           onClick: () => {
             store.exportScope = 'selected';
             store.exportUsers = [authorUn];
             store.exportUserQuery = '';
-            store.pops.range = store.pops.user = false;
+            store.pops.range = store.pops.user = store.pops.archive = false;
             store.pops.export = true;
             window.scrollTo({ top: 0, behavior: 'smooth' });
           },
@@ -535,7 +561,13 @@ const SnsPost = {
     <article class="sns-post">
       <sns-ava :username="uname" :display="display"></sns-ava>
       <div class="sns-main">
-        <div class="sns-name">{{ display }}</div>
+        <div class="sns-name">
+          <span>{{ display }}</span>
+          <span v-if="post.missing_from_live" class="sns-arch-pill sns-arch-pill--missing"
+                :title="post.archived_at ? '已由本地永久留档保存（归档于 ' + fullTime(post.archived_at) + '），微信原动态已过期或被删除' : '微信原动态已过期或被删除，由本地归档永久保留'">📌 已留档 · 原动态已过期/删除</span>
+          <span v-else-if="post.archived" class="sns-arch-pill"
+                :title="post.archived_at ? '已永久留档（' + fullTime(post.archived_at) + '），3 天后依然可见' : '已永久留档，3 天后依然可见'">📌 已留档</span>
+        </div>
         <div v-if="post.content_desc" class="sns-text" v-html="faceHtml(post.content_desc)"></div>
 
         <template v-if="card">
@@ -653,9 +685,22 @@ const SnsPage = {
     metaText() {
       const n = store.timeline.length;
       let s = `${n} 条`;
+      if (store.onlyArchived) s += ' · 仅永久留档';
       if (store.rangeKey !== 'all') s += ' · ' + store.rangeLabel;
       if (store.username) s += ' · ' + this.userLabel;
       return s;
+    },
+    archiveBtnText() {
+      if (!store.archiveCfg.enabled) return '留档监控';
+      if (store.archiveCfg.mode === 'all') return '监控全部';
+      const n = (store.archiveCfg.targets || []).length;
+      return n ? `监控 ${n} 人` : '留档监控';
+    },
+    archiveFilteredFriends() {
+      return sortFriends(
+        store.friends.filter(f => matchFriend(f, store.archiveUserQuery)),
+        'count-desc',
+      );
     },
     quickRanges() { return QUICK_RANGES; },
     sortOptions() { return SORT_OPTIONS; },
@@ -711,6 +756,9 @@ const SnsPage = {
         parts.push('发布者：全部');
       }
       if (store.keyword) parts.push(`关键词：${store.keyword}`);
+      if (store.exportFmt === 'docx' || store.exportFmt === 'pdf') {
+        parts.push(store.exportMedia ? '图片将直接内嵌到文档' : '勾「同时下载媒体」可内嵌原图');
+      }
       return '导出范围 —— ' + parts.join(' · ');
     },
     exportExtra() {
@@ -743,9 +791,10 @@ const SnsPage = {
     },
     togglePop(id) {
       const show = !store.pops[id];
-      store.pops.range = store.pops.user = store.pops.export = false;
+      store.pops.range = store.pops.user = store.pops.export = store.pops.archive = false;
       store.pops[id] = show;
-      if (show && (id === 'user' || id === 'export')) this.ensureFriends();
+      if (show && (id === 'user' || id === 'export' || id === 'archive')) this.ensureFriends();
+      if (show && id === 'archive') this.loadArchiveStatus(true);
       if (show && id === 'export') {
         // 如果当前列表已经筛选了某位特定发布者，打开导出弹窗时自动带入选中
         if (store.username && !store.exportUsers.length) {
@@ -754,6 +803,122 @@ const SnsPage = {
         }
       }
       if (show && id === 'range') this.openRange();
+    },
+    archiveCountOf(u) {
+      const m = (store.archiveStats && store.archiveStats.by_user) || {};
+      return (m[u] && m[u].count) || 0;
+    },
+    toggleArchiveDraftTarget(u) {
+      const idx = store.archiveDraft.targets.indexOf(u);
+      if (idx >= 0) store.archiveDraft.targets.splice(idx, 1);
+      else store.archiveDraft.targets.push(u);
+    },
+    async loadArchiveStatus(syncDraft) {
+      if (!store.account) return;
+      try {
+        const d = await fetchJSON(`/api/sns/archive/status?account=${encodeURIComponent(store.account)}`);
+        const cfg = d.config || {};
+        store.archiveCfg = {
+          enabled: !!cfg.enabled,
+          mode: cfg.mode === 'all' ? 'all' : 'selected',
+          targets: Array.isArray(cfg.targets) ? cfg.targets.slice() : [],
+          auto_media: cfg.auto_media !== false,
+          want_images: cfg.want_images !== false,
+          want_videos: cfg.want_videos !== false,
+          want_livephotos: cfg.want_livephotos !== false,
+          notify_new: !!cfg.notify_new,
+        };
+        if (syncDraft) {
+          store.archiveDraft = {
+            ...store.archiveCfg,
+            targets: store.archiveCfg.targets.slice(),
+          };
+        }
+        store.archiveStats = d.stats || { total_posts: 0, missing_posts: 0, media_files: 0, by_user: {} };
+        store.archiveMediaRunning = !!(d.media_worker && d.media_worker.running);
+      } catch (_) {
+        // 状态读取失败不阻塞主流程
+      }
+    },
+    async saveArchiveConfig() {
+      if (!store.account || store.archiveBusy) return;
+      if (store.archiveDraft.enabled && store.archiveDraft.mode === 'selected' && !store.archiveDraft.targets.length) {
+        toast('请先勾选至少 1 位要监控的好友，或切换为「全部好友」', true);
+        return;
+      }
+      store.archiveBusy = true;
+      try {
+        const r = await fetch('/api/sns/archive/config', {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ account: store.account, ...store.archiveDraft }),
+        });
+        const d = await r.json().catch(() => ({}));
+        if (!r.ok) throw new Error(d.error || '保存监控配置失败');
+        await this.loadArchiveStatus(true);
+        const added = (d.sync && d.sync.added) || 0;
+        const msg = store.archiveCfg.enabled
+          ? (added ? `监控已开启，刚为你永久留档 ${added} 条动态（后台自动抢存原图中）` : '永久留档监控设置已保存并生效')
+          : '已关闭自动留档监控（历史已留档内容仍永久保留）';
+        toast(msg);
+        store.pops.archive = false;
+        this.load(true);
+      } catch (e) {
+        toast(e.message || '保存失败', true);
+      } finally {
+        store.archiveBusy = false;
+      }
+    },
+    async runArchiveSyncNow() {
+      if (!store.account || store.archiveBusy) return;
+      store.archiveBusy = true;
+      try {
+        const r = await fetch('/api/sns/archive/sync', {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ account: store.account }),
+        });
+        const d = await r.json().catch(() => ({}));
+        if (!r.ok) throw new Error(d.error || '补档扫描失败');
+        await this.loadArchiveStatus(false);
+        const s = d.sync || {};
+        if (s.skipped && s.reason === 'no-targets') {
+          toast('请先勾选监控好友并保存设置', true);
+        } else {
+          toast(`扫描补档完成：新增 ${s.added || 0} 条，更新 ${s.updated || 0} 条${s.media_started ? '（原图后台抢存中）' : ''}`);
+          this.load(true);
+        }
+      } catch (e) {
+        toast(e.message || '扫描补档失败', true);
+      } finally {
+        store.archiveBusy = false;
+      }
+    },
+    async quickToggleArchiveTarget(username, displayName) {
+      if (!store.account || !username) return;
+      try {
+        const r = await fetch('/api/sns/archive/toggle-target', {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ account: store.account, username }),
+        });
+        const d = await r.json().catch(() => ({}));
+        if (!r.ok) throw new Error(d.error || '操作失败');
+        await this.loadArchiveStatus(true);
+        if (d.added) {
+          const added = (d.sync && d.sync.added) || 0;
+          toast(`已开启监控「${displayName}」，立刻留档 ${added} 条动态，今后3天过期也能看`);
+        } else {
+          toast(`已取消监控「${displayName}」（此前已留档内容仍保留）`);
+        }
+        this.load(true);
+      } catch (e) {
+        toast(e.message || '操作失败', true);
+      }
+    },
+    toggleOnlyArchived() {
+      store.onlyArchived = !store.onlyArchived;
+      this.load(true);
     },
     friendDisplay(u) {
       const f = friendMap.value.get(u);
@@ -888,6 +1053,7 @@ const SnsPage = {
       if (store.username) qs.set('username', store.username);
       if (store.start) qs.set('start', String(store.start));
       if (store.end) qs.set('end', String(store.end));
+      if (store.onlyArchived) qs.set('only_archived', '1');
       try {
         const d = await fetchJSON(`/api/sns/timeline?${qs}`);
         const rows = d.timeline || [];
@@ -959,7 +1125,7 @@ const SnsPage = {
 
     /* ── 弹层 / 灯箱 ── */
     closeModal() { store.modal.visible = false; },
-    closePops() { store.pops.range = store.pops.user = store.pops.export = false; },
+    closePops() { store.pops.range = store.pops.user = store.pops.export = store.pops.archive = false; },
 
     /* ── 导出 ── */
     async doExport() {
@@ -1053,15 +1219,15 @@ export async function init(view) {
   // 全局事件：点外面关弹层 / Esc 关弹层与灯箱（「···」菜单由 widgets.openMenu
   // 自带点外/Esc 收起，不再走 store 互斥）
   _docClick = ev => {
-    // [data-pop] 是三个弹层触发器（时间范围 / 发布者 / 导出）——
+    // [data-pop] 是四个弹层触发器（时间范围 / 发布者 / 留档监控 / 导出）——
     // 漏掉任何一个，点它会先开、再被这里立刻关掉，表现为「点了没反应」
     if (ev.target.closest('.sns-pop') || ev.target.closest('[data-pop]')) return;
-    store.pops.range = store.pops.user = store.pops.export = false;
+    store.pops.range = store.pops.user = store.pops.export = store.pops.archive = false;
   };
   _keyDown = ev => {
     if (ev.key === 'Escape') {
-      if (store.pops.range || store.pops.user || store.pops.export) {
-        store.pops.range = store.pops.user = store.pops.export = false;
+      if (store.pops.range || store.pops.user || store.pops.export || store.pops.archive) {
+        store.pops.range = store.pops.user = store.pops.export = store.pops.archive = false;
         return;
       }
       if (store.lightbox.visible) { store.lightbox.visible = false; return; }
@@ -1115,7 +1281,8 @@ export async function init(view) {
   vm.preloadMeAvatar();
   store.timeline = [];
   store.before = null;
-  await Promise.all([vm.load(true), vm.ensureFriends(true)]);
+  store.onlyArchived = false;
+  await Promise.all([vm.load(true), vm.ensureFriends(true), vm.loadArchiveStatus(true)]);
 
   // 无限滚动：列表尾部进入视口前 240px 就预取下一页；按钮保留为兜底入口
   const moreBtn = view.querySelector('.sns-more');

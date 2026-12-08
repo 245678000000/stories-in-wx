@@ -40,6 +40,8 @@ function esc(s) {
 function nf(n) { return (Number(n) || 0).toLocaleString('zh-CN'); }
 
 let activeCleanup = null;
+let activePrivacyState = false;
+let exportingZip = false;
 
 /** 卸载当前挂载的七幕舞台，清理全局键盘事件监听 */
 export function unmountWrappedAnnual() {
@@ -47,6 +49,11 @@ export function unmountWrappedAnnual() {
     try { activeCleanup(); } catch (_) { /* 忽略清理异常 */ }
     activeCleanup = null;
   }
+}
+
+/** 读取当前舞台的隐私打码开关状态，供顶栏导出图片集透传 */
+export function getWrappedPrivacyState() {
+  return !!activePrivacyState;
 }
 
 /* ── 公共视觉小部件 ───────────────────────────────────────── */
@@ -1005,6 +1012,7 @@ export function mountWrappedAnnual(container, report, opts = {}) {
 
   const offline = Boolean(opts.offline);
   const onExport = opts.onExport || (() => exportWrappedAnnualHtml(report));
+  const onExportImages = opts.onExportImages || (() => exportWrappedAnnualImagesZip(report, { privacy: state.privacy }));
   const state = {
     scene: 0,
     privacy: false,
@@ -1017,6 +1025,7 @@ export function mountWrappedAnnual(container, report, opts = {}) {
     hmFilter: -1,       // 第 1 幕：热力图色阶筛选 -1=全部
     hmModel: buildHeatmapModel(report.year, (report.chat || {}).heatmap || []),
   };
+  activePrivacyState = false;
 
   function stageTheme() {
     if (state.scene === 1) {
@@ -1059,7 +1068,8 @@ export function mountWrappedAnnual(container, report, opts = {}) {
           <button type="button" class="aw-top-btn${state.fullscreen ? ' on' : ''}" id="aw-btn-fs" title="切换全屏影院沉浸模式（Esc 退出）">
             ${state.fullscreen ? '✕ 退出全屏' : '⛶ 全屏影院'}
           </button>
-          ${offline ? '' : '<button type="button" class="aw-top-btn" id="aw-btn-exp" title="导出独立 7 幕离线 HTML 纪念册">⬇ 离线年报</button>'}
+          ${offline ? '' : '<button type="button" class="aw-top-btn" id="aw-btn-exp-img" title="将 7 幕全部画卷 + 完整长图导出为 8 张高清 PNG 压缩包 (ZIP)">🖼️ 导出图集 ZIP</button>'}
+          ${offline ? '' : '<button type="button" class="aw-top-btn" id="aw-btn-exp" title="导出独立 7 幕离线 HTML 纪念册">⬇ 离线 HTML</button>'}
         </div>
       </header>
 
@@ -1099,6 +1109,7 @@ export function mountWrappedAnnual(container, report, opts = {}) {
     // 隐私打码（只切 class 不重绘整幕，避免数字重滚）
     container.querySelector('#aw-btn-priv')?.addEventListener('click', () => {
       state.privacy = !state.privacy;
+      activePrivacyState = state.privacy;
       const stg = container.querySelector('#aw-stage');
       const btn = container.querySelector('#aw-btn-priv');
       if (stg) stg.classList.toggle('is-privacy', state.privacy);
@@ -1120,6 +1131,7 @@ export function mountWrappedAnnual(container, report, opts = {}) {
       }
     });
 
+    container.querySelector('#aw-btn-exp-img')?.addEventListener('click', () => onExportImages(state.privacy));
     container.querySelector('#aw-btn-exp')?.addEventListener('click', () => onExport());
 
     // 第 1 幕：365 天热力图色阶筛选 + 拖动圈选日期区间
@@ -1335,4 +1347,185 @@ ${inlineJs}
   a.click();
   URL.revokeObjectURL(a.href);
   toast(`已导出 ${year} 离线七幕年度报告 HTML`);
+}
+
+/* ── 全套 8 张 2x 高清 PNG 图片集 (ZIP) 导出 ──────────────── */
+
+function sceneThemeForExport(sceneIdx, report) {
+  if (sceneIdx === 1) {
+    const sc = (report.wrapped || {}).schedule || {};
+    const hrs = sc.by_hour || [];
+    const pk = hrs.length ? hrs.indexOf(Math.max(...hrs, 0)) : 14;
+    return skyThemeForHour(pk);
+  }
+  if (sceneIdx === 3) return 'theme-dark';
+  if (sceneIdx === 4) return 'theme-board';
+  if (sceneIdx === 6) return 'theme-bento';
+  return '';
+}
+
+function sceneBgForExport(theme) {
+  if (theme === 'theme-dark') return '#08130e';
+  if (theme === 'theme-sky-night') return '#0c152d';
+  if (theme === 'theme-sky-dusk') return '#2a3354';
+  if (theme === 'theme-sky-day') return '#5c8bc7';
+  return '#eef3ef';
+}
+
+function buildExportSlides(report, privacy) {
+  const year = report.year;
+  const exportState = {
+    scene: 0,
+    privacy: !!privacy,
+    fullscreen: false,
+    skyDay: -1,
+    routeIdx: 0,
+    dictIdx: 0,
+    stackIdx: 0,
+    emojiTab: 'wx',
+    hmFilter: -1,
+    hmModel: buildHeatmapModel(year, (report.chat || {}).heatmap || []),
+  };
+  const renderers = [
+    () => renderScene1(report, exportState, false),
+    () => renderScene2(report, exportState, false),
+    () => renderScene3(report, exportState),
+    () => renderScene4(report, exportState, false),
+    () => renderScene5(report, false),
+    () => renderScene6(report, exportState, false),
+    () => renderScene7(report, exportState, false),
+  ];
+
+  const slideWidth = 1120;
+  const canvasWidth = slideWidth + 44; // 含左右 22px 画布留白
+  const privCls = privacy ? ' is-privacy' : '';
+  const privTag = privacy ? ' · 隐私打码版' : '';
+
+  // 离屏测量真实渲染高度，避免截图截断底部或留大块空边
+  const probe = document.createElement('div');
+  probe.style.cssText = `position:fixed;left:-99999px;top:0;width:${slideWidth}px;pointer-events:none;visibility:hidden;`;
+  document.body.appendChild(probe);
+
+  const slides = [];
+  const allStageHtmls = [];
+  let sumStageHeight = 0;
+
+  try {
+    CHAPTERS.forEach((ch, idx) => {
+      const theme = sceneThemeForExport(idx, report);
+      const cls = ['aw-stage', theme, privCls.trim()].filter(Boolean).join(' ');
+      const bodyHtml = renderers[idx]();
+      const stageHtml = `<section class="${cls}">
+        <div class="aw-body">${bodyHtml}</div>
+        <footer class="aw-foot">
+          <span>${year} 微信记忆 · ${String(idx + 1).padStart(2, '0')} ${esc(ch.title)}${privTag}</span>
+          <span>Stories in WX</span>
+        </footer>
+      </section>`;
+      allStageHtmls.push(stageHtml);
+
+      probe.innerHTML = stageHtml;
+      const stgEl = probe.firstElementChild;
+      if (stgEl) stgEl.style.minHeight = '0';
+      const measured = stgEl ? Math.ceil(stgEl.getBoundingClientRect().height) : 760;
+      const shotH = Math.max(580, measured + 44);
+      sumStageHeight += measured;
+
+      const cleanTitle = ch.title.replace(/[&\s/\\:*?"<>|]+/g, '').trim() || `第${idx + 1}幕`;
+      slides.push({
+        filename: `${String(idx + 1).padStart(2, '0')}_${cleanTitle}.png`,
+        title: `${String(idx + 1).padStart(2, '0')} ${ch.title}`,
+        html: stageHtml,
+        width: canvasWidth,
+        height: shotH,
+        scale: 2.0,
+        bg: sceneBgForExport(theme),
+      });
+    });
+  } finally {
+    probe.remove();
+  }
+
+  // 第 8 张：全部七幕纵向典藏长图
+  const fullHeight = Math.min(15500, Math.max(2400, sumStageHeight + (CHAPTERS.length - 1) * 20 + 48));
+  slides.push({
+    filename: `08_${year}完整七幕典藏长图.png`,
+    title: `${year} 完整七幕典藏长图`,
+    html: `<div class="aw-shot-stack">${allStageHtmls.join('')}</div>`,
+    width: canvasWidth,
+    height: fullHeight,
+    scale: fullHeight > 7200 ? 1.5 : 2.0,
+    bg: '#eef3ef',
+  });
+  return slides;
+}
+
+export async function exportWrappedAnnualImagesZip(report, opts = {}) {
+  const toast = (window.SX && window.SX.toast) ? window.SX.toast : () => {};
+  if (!report || !report.wrapped) {
+    toast('请先加载年度报告', true);
+    return;
+  }
+  if (exportingZip) {
+    toast('正在渲染年度报告高清图集，请稍候…');
+    return;
+  }
+  exportingZip = true;
+  const privacy = opts.privacy !== undefined ? !!opts.privacy : !!activePrivacyState;
+  const btns = [
+    document.getElementById('st-export-images'),
+    document.getElementById('aw-btn-exp-img'),
+  ].filter(Boolean);
+  const origTexts = btns.map(b => b.textContent);
+  btns.forEach(b => { b.disabled = true; b.textContent = '⏳ 渲染 8 张高清图中…'; });
+
+  try {
+    let cssText = '';
+    try {
+      const rc = await fetch('/pages/annual_wrapped.css', { cache: 'no-store' });
+      if (rc.ok) cssText = await rc.text();
+    } catch (_) { /* 忽略 */ }
+
+    const slides = buildExportSlides(report, privacy);
+    const resp = await fetch('/api/stats/annual/export-images', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        account: report.account || '',
+        year: report.year,
+        privacy,
+        css: cssText,
+        slides,
+      }),
+    });
+    if (!resp.ok) {
+      let msg = `导出失败 (HTTP ${resp.status})`;
+      try {
+        const j = await resp.json();
+        if (j && j.error) msg = j.error;
+      } catch (_) { /* 忽略 */ }
+      throw new Error(msg);
+    }
+    const blob = await resp.blob();
+    const cnt = resp.headers.get('X-Image-Count') || String(slides.length);
+    const suffix = privacy ? '_隐私版' : '';
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `微信年度报告_${report.year}_高清图集${suffix}.zip`;
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(url), 3000);
+    const mb = (blob.size / (1024 * 1024)).toFixed(1);
+    toast(`已导出 ${report.year} 高清图集 ZIP（含 ${cnt} 张 PNG，${mb} MB）`);
+  } catch (e) {
+    toast('导出图片集失败：' + (e.message || e), true);
+  } finally {
+    exportingZip = false;
+    btns.forEach((b, i) => {
+      if (b.isConnected) {
+        b.disabled = false;
+        b.textContent = origTexts[i] || '🖼️ 导出图片集';
+      }
+    });
+  }
 }

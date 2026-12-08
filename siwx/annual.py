@@ -13,6 +13,7 @@ from __future__ import annotations
 import calendar
 import datetime as _dt
 import json
+import os
 import re
 import sqlite3
 import threading
@@ -25,8 +26,12 @@ from siwx import sns as _sns
 from siwx import stats as _stats
 
 _SNS_ANNUAL_VERSION = 1
+_ANNUAL_REPORT_VERSION = 1
 _SNS_LOCK = threading.Lock()
 _SNS_MEM_CACHE: dict = {}
+_ANNUAL_LOCK = threading.Lock()
+_ANNUAL_MEM_CACHE: dict[tuple[str, int], dict] = {}
+_YEARS_MEM_CACHE: dict[str, dict] = {}
 
 _HEX4_SUFFIX_RE = re.compile(r"_[0-9a-fA-F]{4}$")
 
@@ -72,6 +77,52 @@ def _sns_sig(account: str):
 def _sns_cache_file(account: str) -> Path | None:
     acc = _stats._acc_dir(account)
     return (acc / ".siwx_sns_annual.json") if acc is not None else None
+
+
+def _annual_years_cache_file(account: str) -> Path | None:
+    acc = _stats._acc_dir(account)
+    return (acc / ".siwx_annual_years.json") if acc is not None else None
+
+
+def _annual_report_cache_file(account: str, year: int) -> Path | None:
+    acc = _stats._acc_dir(account)
+    return (acc / f".siwx_annual_report_{int(year)}.json") if acc is not None else None
+
+
+def _atomic_write_json(path: Path, payload: dict) -> None:
+    tmp = path.with_suffix(".json.tmp")
+    tmp.write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
+    os.replace(tmp, path)
+
+
+def clear_annual_cache(account: str | None = None) -> None:
+    """清除年度报告成品快照与年份列表缓存（点击「重新生成」时调用）。"""
+    with _ANNUAL_LOCK:
+        if account:
+            _YEARS_MEM_CACHE.pop(account, None)
+            for k in [k for k in _ANNUAL_MEM_CACHE if k[0] == account]:
+                _ANNUAL_MEM_CACHE.pop(k, None)
+        else:
+            _YEARS_MEM_CACHE.clear()
+            _ANNUAL_MEM_CACHE.clear()
+
+    targets: list[Path] = []
+    if account:
+        acc = _stats._acc_dir(account)
+        if acc is not None:
+            targets.append(acc)
+    else:
+        root = _stats._out_root()
+        if root.is_dir():
+            targets = [d for d in root.iterdir() if d.is_dir()]
+
+    for d in targets:
+        for pat in (".siwx_annual_years.json", ".siwx_annual_report_*.json"):
+            for fp in d.glob(pat):
+                try:
+                    fp.unlink(missing_ok=True)
+                except OSError:
+                    pass
 
 
 def clear_sns_cache(account: str | None = None) -> None:
@@ -361,7 +412,32 @@ def get_sns_annual_all(account: str, force: bool = False) -> dict:
 
 
 def list_years(account: str, force: bool = False, log_fn=None) -> dict:
-    """列出该账号所有有数据的年份（聊天年份与朋友圈年份并集，降序排列）。"""
+    """列出该账号所有有数据的年份（聊天年份与朋友圈年份并集，降序排列）。
+
+    性能策略：只要已有年份列表成品缓存且未显式 force=True，直接秒返缓存，
+    避免后台实时同步修改数据库 mtime 时反复触发几十万条消息的全库重扫。
+    """
+    if not force:
+        with _ANNUAL_LOCK:
+            hit = _YEARS_MEM_CACHE.get(account)
+            if hit is not None:
+                return dict(hit)
+        yf = _annual_years_cache_file(account)
+        if yf is not None and yf.is_file():
+            try:
+                raw_y = json.loads(yf.read_text(encoding="utf-8"))
+                if (
+                    isinstance(raw_y, dict)
+                    and raw_y.get("version") == _ANNUAL_REPORT_VERSION
+                    and isinstance(raw_y.get("data"), dict)
+                    and isinstance(raw_y["data"].get("years"), list)
+                ):
+                    with _ANNUAL_LOCK:
+                        _YEARS_MEM_CACHE[account] = raw_y["data"]
+                    return dict(raw_y["data"])
+            except (OSError, ValueError):
+                pass
+
     raw = _stats.compute_stats(account, force=force, log=log_fn)
     sns_all = get_sns_annual_all(account, force=force)
 
@@ -382,11 +458,20 @@ def list_years(account: str, force: bool = False, log_fn=None) -> dict:
             "sns_total": sy.get("timeline_total", 0),
             "sns_my_posts": sy.get("my_posts", 0),
         })
-    return {
+    result = {
         "account": account,
         "years": items,
         "default_year": items[0]["year"] if items else _dt.date.today().year,
     }
+    yf = _annual_years_cache_file(account)
+    if yf is not None:
+        try:
+            _atomic_write_json(yf, {"version": _ANNUAL_REPORT_VERSION, "data": result})
+        except OSError:
+            pass
+    with _ANNUAL_LOCK:
+        _YEARS_MEM_CACHE[account] = result
+    return dict(result)
 
 
 def _compute_longest_streak(active_dates: list[str]) -> dict:
@@ -488,8 +573,42 @@ def _build_persona(chat: dict, sns_year: dict | None) -> dict:
 
 
 def build_annual_report(account: str, year: int, force: bool = False, log_fn=None) -> dict:
-    """构建指定账号在指定年份的完整年度报告（聊天 + 朋友圈）。"""
+    """构建指定账号在指定年份的完整年度报告（聊天 + 朋友圈 + 七幕深度分析）。
+
+    持久化成品缓存策略：
+    生成完成后会原子落盘至 `<account>/.siwx_annual_report_<year>.json`。
+    之后再次打开该年份年度报告时（force=False），直接秒返已生成的快照，
+    不再因后台实时同步写入新消息而反复重算；仅当用户主动点击「重新生成」
+    （force=True）时才会重新扫库计算并覆盖更新快照。
+    """
     year = int(year)
+    cache_key = (account, year)
+
+    if not force:
+        with _ANNUAL_LOCK:
+            mem_hit = _ANNUAL_MEM_CACHE.get(cache_key)
+            if mem_hit is not None:
+                return {**mem_hit, "from_cache": True}
+        rf = _annual_report_cache_file(account, year)
+        if rf is not None and rf.is_file():
+            try:
+                raw_snap = json.loads(rf.read_text(encoding="utf-8"))
+                snap_data = raw_snap.get("data") if isinstance(raw_snap, dict) else None
+                if (
+                    isinstance(raw_snap, dict)
+                    and raw_snap.get("version") == _ANNUAL_REPORT_VERSION
+                    and isinstance(snap_data, dict)
+                    and isinstance(snap_data.get("chat"), dict)
+                    and snap_data.get("year") == year
+                ):
+                    with _ANNUAL_LOCK:
+                        _ANNUAL_MEM_CACHE[cache_key] = snap_data
+                    if log_fn:
+                        log_fn(f"[annual] 命中成品快照缓存 account={account} year={year}")
+                    return {**snap_data, "from_cache": True}
+            except (OSError, ValueError):
+                pass
+
     raw = _stats.compute_stats(account, force=force, log=log_fn)
     sns_all = get_sns_annual_all(account, force=force)
     name_map = _stats._contact_name_map(account)
@@ -725,7 +844,7 @@ def build_annual_report(account: str, year: int, force: bool = False, log_fn=Non
     except Exception as e:
         log.warn("stats", f"[annual] 七幕深度分析计算失败，降级基础年报: {e}")
 
-    return {
+    report = {
         "account": account,
         "owner_name": owner_name,
         "year": year,
@@ -735,3 +854,12 @@ def build_annual_report(account: str, year: int, force: bool = False, log_fn=Non
         "sns": sns_section,
         "wrapped": wrapped,
     }
+    rf = _annual_report_cache_file(account, year)
+    if rf is not None:
+        try:
+            _atomic_write_json(rf, {"version": _ANNUAL_REPORT_VERSION, "data": report})
+        except OSError:
+            pass
+    with _ANNUAL_LOCK:
+        _ANNUAL_MEM_CACHE[cache_key] = report
+    return {**report, "from_cache": False}

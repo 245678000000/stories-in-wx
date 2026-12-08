@@ -20,6 +20,8 @@ MAX_PREVIEW_BYTES = 64 * 1024 * 1024
 BUILTIN_FORMATS = [
     {"fmt": "json", "label": "JSON（结构化全量）"},
     {"fmt": "html", "label": "HTML（自包含网页）"},
+    {"fmt": "docx", "label": "Word（.docx 文档）"},
+    {"fmt": "pdf", "label": "PDF（.pdf 文档）"},
     {"fmt": "txt", "label": "TXT（纯文本）"},
     {"fmt": "csv", "label": "CSV（表格）"},
     {"fmt": "xlsx", "label": "XLSX（Excel）"},

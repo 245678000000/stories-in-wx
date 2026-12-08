@@ -358,6 +358,8 @@ async function init() {
     options: [
       { value: 'json', label: 'JSON（结构化全量）' },
       { value: 'html', label: 'HTML（自包含网页）' },
+      { value: 'docx', label: 'Word（.docx 文档）' },
+      { value: 'pdf', label: 'PDF（.pdf 文档）' },
       { value: 'txt', label: 'TXT（纯文本）' },
       { value: 'csv', label: 'CSV（表格）' },
       { value: 'xlsx', label: 'XLSX（Excel）' },

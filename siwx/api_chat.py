@@ -612,10 +612,24 @@ def _fmt(ltype: int, text: str) -> str:
             # has_refermsg 容忍带属性形态（D1）。
             m = re.search(r"<title>(.*?)</title>", text, re.S)
             return (_xml_text(m.group(1)) if m else None) or "[引用]"
-        # D5：appmsg type=19 合并转发（recordinfo）→ 逐条热解析，
-        # 不再把内部消息整包丢弃、只显示 "[链接] 标题"
+        # D5：appmsg type=19 合并转发 / type=24 微信收藏笔记（recordinfo）→ 逐条热解析
         if _is_recordinfo(text):
             rec = _parse_recordinfo(text)
+            if rec.get("is_note"):
+                title_part = "" if rec["title"] == "微信笔记" else f" {rec['title']}"
+                head = f"[微信笔记]{title_part}".rstrip()
+                parts = []
+                img_cnt = 0
+                for it in rec["items"]:
+                    if it.get("kind") == "image":
+                        img_cnt += 1
+                    elif it.get("text"):
+                        parts.append(re.sub(r"\s+", " ", it["text"]).strip())
+                body_preview = " ".join(parts)[:300]
+                if img_cnt:
+                    img_tag = "[图片]" if img_cnt == 1 else f"[图片×{img_cnt}]"
+                    body_preview = f"{body_preview} {img_tag}".strip()
+                return f"{head} {body_preview}".strip() if body_preview else head
             head = f"[聊天记录] {rec['title']}".rstrip()
             if rec["items"]:
                 preview = "；".join(
@@ -682,20 +696,19 @@ def _fmt_sysmsg(text: str) -> str:
 
 
 def _is_recordinfo(text: str) -> bool:
-    """appmsg type=19 合并转发（聊天记录）识别。
+    """appmsg type=19 合并转发（聊天记录）与 type=24 微信收藏笔记识别。
 
-    三种形态：
-    - <recordinfo> 元素（本地转发时微信内嵌全量子消息）；
-    - <appmsg type="19"> 属性形态；
-    - <type>19</type> 子元素形态（转发到服务器的历史记录，微信只下发
-      标题 + <des> 预览摘要，无 dataitem 体——此前漏识别，整卡错挂成
-      链接卡且预览被 8000 截断）。
+    形态：
+    - <recordinfo> 元素（本地转发/收藏笔记内嵌全量子消息）；
+    - <appmsg type="19"> / <type>19</type>（合并转发）；
+    - <appmsg type="24"> / <type>24</type>（微信收藏笔记 WeNote）。
     不做 "type=19" 子串匹配（会误中 datatype="19" 等无关属性）。"""
     if not text:
         return False
     return ("<recordinfo>" in text
-            or bool(re.search(r'<appmsg\s[^>]*type="19"', text))
-            or "<type>19</type>" in text)
+            or bool(re.search(r'<appmsg\s[^>]*type="(?:19|24)"', text))
+            or "<type>19</type>" in text
+            or "<type>24</type>" in text)
 
 
 def _sender_map(conn) -> dict:
@@ -891,11 +904,30 @@ def _parse_refer(text: str):
     attrs, blk = m.group(1) or "", m.group(2)
     dn = _xml_text(html.unescape(_tag_text(blk, "displayname")))
     # D7：content 缺失/为空 → 空串（原实现对 None 做 re.search 直接崩溃）
-    content = _xml_text(html.unescape(_tag_text(blk, "content"))) or ""
-    # 被引用内容本身可能是 XML（图片/链接卡片）→ 优先取其 <title> 作可读文本
-    inner = re.search(r"<title>(.*?)</title>", content, re.S)
-    if inner:
-        content = _xml_text(inner.group(1)) or ""
+    raw_content = _xml_text(html.unescape(_tag_text(blk, "content"))) or ""
+    content = raw_content
+    # 被引用内容本身是微信收藏笔记（type=24 / WeNote）：提取笔记正文与图片摘要，避免空 <title> 丢失原文
+    if _is_recordinfo(raw_content) and (
+        "<type>24</type>" in raw_content
+        or bool(re.search(r'<appmsg\s[^>]*type="24"', raw_content))
+        or 'htmlid="WeNote' in raw_content
+    ):
+        rec = _parse_recordinfo(raw_content)
+        texts = [
+            re.sub(r"\s+", " ", it.get("text") or "").strip()
+            for it in rec.get("items") or []
+            if it.get("kind") != "image" and (it.get("text") or "").strip()
+        ]
+        img_n = sum(1 for it in rec.get("items") or [] if it.get("kind") == "image")
+        snippet = " ".join(texts) or _xml_text(html.unescape(_tag_text(raw_content, "des"))) or ""
+        if img_n:
+            snippet = f"{snippet} [图片]" if img_n == 1 else f"{snippet} [图片×{img_n}]"
+        content = f"[微信笔记] {snippet.strip()}".strip()
+    else:
+        # 被引用内容本身可能是 XML（图片/链接卡片）→ 优先取其 <title> 作可读文本
+        inner = re.search(r"<title>(.*?)</title>", raw_content, re.S)
+        if inner:
+            content = _xml_text(inner.group(1)) or ""
     if not content.strip():
         content = _refer_type_label(attrs, blk) or ""
     elif re.match(r"<[a-zA-Z/?!]", content.lstrip()):
@@ -959,30 +991,35 @@ def _iter_dataitem_blocks(text: str):
 
 
 def _parse_recordinfo(text: str, resolve_many=None, _depth: int = 0) -> dict:
-    """appmsg type=19 合并转发热解析（D5，参照 forwardRecordParser 思路）。
+    """appmsg type=19 合并转发与 type=24 微信收藏笔记热解析（D5）。
 
-    按 <dataitem datatype="N"> 逐条提取 sourcename/sourcetime/datadesc/
-    datatitle。sourcetime 兼容两种历史形态：epoch 整数与
-    "YYYY-MM-DD HH:MM" 字符串（字符串形态此前 int() 转换失败被静默
-    吞掉，子消息时间全丢）。去重只折叠紧邻且完全相同的条目——全局
-    去重会把"同一张图连发两次"这类合法重复也折叠掉（真实库 7→6）。
-    服务器端形态（无 dataitem、只有 <des> 预览摘要）按行拆
-    "发送者: 文本" 成子消息。
-
-    issue #31：除文本外保留每条子消息的媒体引用与原始消息指针——
-    - kind: text/image/video/link/file/emoji/record（RECORD_DATATYPE_KINDS）
-    - title: 文件/链接的展示标题（datatitle）
-    - srcMsgId / srcLocalId / srcCreateTime: 指回原始消息（fromnewmsgid 等）
-    - 传入 resolve_many 时用原始消息补全 md5/bubbleMd5/原文，图片即可
-      走正常媒体链路导出
-    - datatype=17 内含下一层 <recordinfo> 时递归解析（最多 3 层）
-    返回 {"title": str, "count": int, "items": [item...]}。
+    除普通合并转发外，完整支持微信收藏笔记（WeNote）：
+    - 识别 <type>24</type> 或 htmlid="WeNote*"，空标题自动显示「微信笔记」；
+    - 过滤内部排版元数据 WeNoteHtmlFile（*.htm），不再向用户露出乱码文件名；
+    - 直接从 <dataitem> 提取 <fullmd5>/<thumbfullmd5> 供图片高清加载与导出
+      （收藏笔记与跨群转发的子项图片不依赖 fromnewmsgid 回查）；
+    - 笔记正文放宽截断上限至 4000 字符并优先于内嵌图片展示。
+    返回 {"title": str, "count": int, "items": [item...], "is_note": bool}。
     """
-    title = _xml_text(html.unescape(_tag_text(text, "title"))) or "聊天记录"
+    is_note = bool(
+        "<type>24</type>" in (text or "")
+        or re.search(r'<appmsg\s[^>]*type="24"', text or "")
+        or 'htmlid="WeNote' in (text or "")
+    )
+    title = _xml_text(html.unescape(_tag_text(text, "title"))) or ("微信笔记" if is_note else "聊天记录")
     items = []
     for open_tag, blk in _iter_dataitem_blocks(text or ""):
         dtm = re.search(r'datatype="(\d+)"', open_tag)
         dtype = dtm.group(1) if dtm else ""
+        hidm = re.search(r'htmlid="([^"]*)"', open_tag)
+        htmlid = hidm.group(1).strip() if hidm else ""
+        dtitle_raw = _xml_text(html.unescape(_tag_text(blk, "datatitle"))) or ""
+        # 微信收藏笔记内嵌的 WeNoteHtmlFile (*.htm) 仅是内部排版描述文件，跳过不展示
+        if is_note and (
+            htmlid == "WeNoteHtmlFile"
+            or (dtype == "8" and dtitle_raw.lower().endswith(".htm"))
+        ):
+            continue
         sender = _xml_text(html.unescape(_tag_text(blk, "sourcename"))) or ""
         time_s = ""
         try:
@@ -1001,7 +1038,7 @@ def _parse_recordinfo(text: str, resolve_many=None, _depth: int = 0) -> dict:
                     h = h % 12 + 12
                 time_s = f"{y}-{int(mo):02d}-{int(d):02d} {h:02d}:{mi}"
         desc = _xml_text(html.unescape(_tag_text(blk, "datadesc"))) or ""
-        dtitle = _xml_text(html.unescape(_tag_text(blk, "datatitle"))) or ""
+        dtitle = dtitle_raw
         if not desc and not dtitle:
             # 少数版本只落 sourcedesc（文本子消息）
             desc = _xml_text(html.unescape(_tag_text(blk, "sourcedesc"))) or ""
@@ -1023,10 +1060,23 @@ def _parse_recordinfo(text: str, resolve_many=None, _depth: int = 0) -> dict:
             continue
         body = (desc or dtitle or (nested["title"] if nested else "")
                 or RECORD_DATATYPE_LABELS.get(dtype, "[消息]"))
+        text_cap = 4000 if (is_note and kind == "text") else 200
         item = {"sender": sender, "ts": ts, "time": time_s,
-                "text": body[:200], "datatype": dtype, "kind": kind}
+                "text": body[:text_cap], "datatype": dtype, "kind": kind}
         if dtitle:
             item["title"] = dtitle[:200]
+        if htmlid:
+            item["_htmlid"] = htmlid
+        # 直接从 dataitem XML 提取内容 MD5 / 缩略图 MD5（支持微信收藏笔记与跨群转发图片）
+        if kind in ("image", "video", "emoji"):
+            fmd5 = (_tag_text(blk, "fullmd5") or "").strip().lower()
+            tmd5 = (_tag_text(blk, "thumbfullmd5") or "").strip().lower()
+            if len(fmd5) == 32 and re.fullmatch(r"[0-9a-f]{32}", fmd5):
+                item["md5"] = fmd5
+                if len(tmd5) == 32 and re.fullmatch(r"[0-9a-f]{32}", tmd5) and tmd5 != fmd5:
+                    item["thumbMd5"] = tmd5
+            elif len(tmd5) == 32 and re.fullmatch(r"[0-9a-f]{32}", tmd5):
+                item["md5"] = tmd5
         # 指回原始消息的引用（issue #31：图片/文件归属）
         src_id = _tag_text(blk, "fromnewmsgid").strip()
         if src_id.isdigit():
@@ -1069,25 +1119,41 @@ def _parse_recordinfo(text: str, resolve_many=None, _depth: int = 0) -> dict:
                 if r.get("chat"):
                     it["srcChat"] = r["chat"]
 
+    # 微信收藏笔记的整段文本（htmlid="-1"）在 XML 中常排在图片之后，重排至前更符合阅读顺序
+    if is_note and len(items) > 1:
+        lead_texts = [it for it in items if it.get("_htmlid") == "-1" and it.get("kind") == "text"]
+        if lead_texts and len(lead_texts) < len(items):
+            others = [it for it in items if it not in lead_texts]
+            items = lead_texts + others
+
     for it in items:
         it.pop("_key", None)
+        it.pop("_htmlid", None)
     if not items:
-        # 服务器端形态：<des> 是 "发送者: 文本" 的多行预览
+        # 服务器端形态：<des> 是预览摘要
         des = _xml_text(html.unescape(_tag_text(text, "des"))) or ""
-        for line in des.splitlines():
-            line = line.strip()
-            if not line:
-                continue
-            m_c = re.match(r"^(.{1,40}?)[:：]\s*(.+)$", line, re.S)
-            if m_c:
-                items.append({"sender": m_c.group(1), "ts": 0, "time": "",
-                              "text": m_c.group(2)[:200], "datatype": "1",
-                              "kind": "text"})
-            else:
-                items.append({"sender": "", "ts": 0, "time": "",
-                              "text": line[:200], "datatype": "1",
-                              "kind": "text"})
-    return {"title": title, "count": len(items), "items": items}
+        if is_note and des.strip():
+            items.append({"sender": "", "ts": 0, "time": "",
+                          "text": des.strip()[:4000], "datatype": "1",
+                          "kind": "text"})
+        else:
+            for line in des.splitlines():
+                line = line.strip()
+                if not line:
+                    continue
+                m_c = re.match(r"^(.{1,40}?)[:：]\s*(.+)$", line, re.S)
+                if m_c:
+                    items.append({"sender": m_c.group(1), "ts": 0, "time": "",
+                                  "text": m_c.group(2)[:200], "datatype": "1",
+                                  "kind": "text"})
+                else:
+                    items.append({"sender": "", "ts": 0, "time": "",
+                                  "text": line[:200], "datatype": "1",
+                                  "kind": "text"})
+    out = {"title": title, "count": len(items), "items": items}
+    if is_note:
+        out["is_note"] = True
+    return out
 
 
 _RECORD_IDX_CACHE: dict = {}

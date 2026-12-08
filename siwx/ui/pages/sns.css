@@ -115,11 +115,29 @@ html[data-theme="dark"] .sns-cover { background: #2c343d; }
 }
 .sns-icon-btn svg { width: 15px; height: 15px; }
 .sns-icon-btn:hover { border-color: var(--wx-line-strong); }
-/* 导出按钮要显示文字：覆盖 .sns-icon-btn 的圆形固定尺寸 */
-.sns-icon-btn.sns-export-toggle {
+/* 导出 / 留档监控按钮要显示文字：覆盖 .sns-icon-btn 的圆形固定尺寸 */
+.sns-icon-btn.sns-export-toggle,
+.sns-icon-btn.sns-archive-toggle {
   width: auto; height: 32px; border-radius: 16px; padding: 0 12px;
-  display: inline-flex; align-items: center; gap: 4px; white-space: nowrap;
+  display: inline-flex; align-items: center; gap: 5px; white-space: nowrap;
+  font-size: 12.5px;
 }
+.sns-icon-btn.sns-archive-toggle.on {
+  border-color: var(--accent-line);
+  background: var(--accent-soft);
+  color: var(--accent-fg);
+  font-weight: 600;
+}
+.sns-arch-dot {
+  width: 7px; height: 7px; border-radius: 50%; background: var(--accent);
+  box-shadow: 0 0 0 2px rgba(7, 193, 96, .22);
+}
+.sns-chip-arch .sns-chip-badge {
+  display: inline-flex; align-items: center; justify-content: center;
+  min-width: 18px; height: 18px; padding: 0 5px; border-radius: 999px;
+  background: var(--accent-soft); color: var(--accent-fg); font-size: 11px; font-weight: 700;
+}
+.sns-chip-arch.on .sns-chip-badge { background: rgba(255,255,255,.24); color: inherit; }
 .sns-meta { font-size: 12px; color: var(--wx-sub); }
 .sns-notice {
   padding: 8px 12px; border-radius: 6px; background: var(--wx-warn-bg); border: 1px solid var(--wx-warn-border);
@@ -136,6 +154,7 @@ html[data-theme="dark"] .sns-cover { background: #2c343d; }
 .sns-pop[hidden] { display: none; }
 .sns-pop-user { left: 150px; }
 .sns-pop-export { left: auto; right: 0; width: 420px; }
+.sns-pop-archive { left: auto; right: 0; width: 450px; }
 .sns-pop-head { display: flex; align-items: center; justify-content: space-between; margin-bottom: 10px; }
 .sns-pop-head b { font-size: 14px; color: var(--wx-text); }
 .sns-pop-close {
@@ -468,7 +487,7 @@ a.sns-card:hover { background: var(--wx-hover); }
 
 @media (max-width: 760px) {
   .sns-cover { height: 112px; }
-  .sns-pop, .sns-pop-user, .sns-pop-export { left: 0; right: 0; width: auto; }
+  .sns-pop, .sns-pop-user, .sns-pop-export, .sns-pop-archive { left: 0; right: 0; width: auto; }
   .sns-media--2, .sns-media--4 { grid-template-columns: repeat(2, 1fr); }
   .sns-media--3, .sns-media--n { grid-template-columns: repeat(3, 1fr); }
   .sns-media--1 .sns-media-cell img { max-width: 200px; }
@@ -513,3 +532,47 @@ html[data-theme="dark"] .sns-btn-primary {
   font-size: 16px; line-height: 1; padding: 2px 4px; cursor: pointer;
 }
 .sns-live-dismiss:hover { color: var(--text); }
+
+/* ── 朋友圈永久留档监控面板 & 动态留档徽章 ───────────────────── */
+.sns-arch-sub { font-size: 11.5px; color: var(--wx-muted); margin-top: 2px; font-weight: 400; }
+.sns-arch-stats {
+  display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; margin-bottom: 10px;
+}
+.sns-arch-stat {
+  display: flex; flex-direction: column; align-items: center; justify-content: center;
+  padding: 8px 6px; border-radius: 8px; background: var(--wx-bg); border: 1px solid var(--wx-line);
+}
+.sns-arch-stat .num { font-size: 17px; font-weight: 800; color: var(--wx-text); line-height: 1.2; }
+.sns-arch-stat .lbl { font-size: 11px; color: var(--wx-muted); margin-top: 2px; text-align: center; }
+.sns-arch-stat.warn { background: var(--wx-warn-bg); border-color: var(--wx-warn-border); }
+.sns-arch-stat.warn .num { color: var(--wx-warn-fg); }
+.sns-arch-switch {
+  display: flex; align-items: flex-start; gap: 8px; padding: 9px 10px; margin-bottom: 10px;
+  border-radius: 8px; background: var(--accent-soft); border: 1px solid var(--accent-line);
+  cursor: pointer;
+}
+.sns-arch-switch input { margin-top: 3px; accent-color: var(--accent); flex: none; }
+.sns-arch-switch b { display: block; font-size: 13px; color: var(--accent-fg); }
+.sns-arch-switch small { display: block; font-size: 11.5px; color: var(--wx-sub); margin-top: 1px; }
+.sns-arch-opts { display: flex; flex-direction: column; gap: 6px; margin-top: 10px; }
+.sns-arch-opts .f-chk {
+  display: inline-flex; align-items: center; gap: 6px; font-size: 12.5px; color: var(--wx-sub); cursor: pointer;
+}
+.sns-arch-opts .f-chk input { accent-color: var(--accent); }
+.sns-arch-tip {
+  margin-top: 8px; font-size: 11.5px; color: var(--wx-muted); line-height: 1.55;
+}
+.sns-arch-right-btns { display: flex; align-items: center; gap: 6px; }
+.sns-arch-user-tag {
+  display: inline-block; margin-right: 5px; padding: 1px 6px; border-radius: 999px;
+  background: var(--accent-soft); color: var(--accent-fg); font-size: 10.5px; font-weight: 600;
+}
+.sns-name { display: flex; align-items: center; gap: 7px; flex-wrap: wrap; }
+.sns-arch-pill {
+  display: inline-flex; align-items: center; padding: 1px 7px; border-radius: 999px;
+  font-size: 11px; font-weight: 600; line-height: 1.5;
+  background: var(--accent-soft); color: var(--accent-fg); border: 1px solid var(--accent-line);
+}
+.sns-arch-pill--missing {
+  background: var(--wx-warn-bg); color: var(--wx-warn-fg); border-color: var(--wx-warn-border);
+}

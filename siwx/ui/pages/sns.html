@@ -39,9 +39,23 @@
         <span>{{ userLabel }}</span>
         <span class="sns-chip-caret">▾</span>
       </button>
+      <button class="sns-chip sns-chip-arch" v-if="onlyArchived || (archiveStats && archiveStats.total_posts > 0)"
+              :class="{ on: onlyArchived }"
+              title="切换只看本地永久留档的朋友圈"
+              @click="toggleOnlyArchived">
+        <span>📌 {{ onlyArchived ? '只看留档中' : '仅看留档' }}</span>
+        <span class="sns-chip-badge" v-if="archiveStats && archiveStats.total_posts">{{ archiveStats.total_posts }}</span>
+      </button>
       <span class="sns-bar-gap"></span>
       <button class="sns-icon-btn" title="刷新" aria-label="刷新" @click="refresh">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a9 9 0 1 1-2.6-6.4"/><path d="M21 3v6h-6"/></svg>
+      </button>
+      <button class="sns-icon-btn sns-archive-toggle" data-pop="archive"
+              :class="{ on: archiveCfg.enabled }"
+              title="朋友圈永久留档监控（防三天/半年可见过期与删除）"
+              aria-haspopup="true" @click="togglePop('archive')">
+        <span class="sns-arch-dot" v-if="archiveCfg.enabled"></span>
+        <span>📌 {{ archiveBtnText }}</span>
       </button>
       <button class="sns-icon-btn sns-export-toggle" data-pop="export" title="导出朋友圈"
               aria-haspopup="true" @click="togglePop('export')">
@@ -127,6 +141,111 @@
       <div class="sns-pop-foot">
         <span class="sns-cal-hint">{{ userHint }}</span>
         <button class="sns-btn-ghost" @click="applyUser('')">清除筛选</button>
+      </div>
+    </div>
+
+    <div class="sns-pop sns-pop-archive" v-show="pops.archive">
+      <div class="sns-pop-head">
+        <div>
+          <b>📌 朋友圈永久留档监控</b>
+          <div class="sns-arch-sub">防「仅3天 / 仅半年可见」过期与对方删圈 · 纯本地只读零封号风险</div>
+        </div>
+        <button class="sns-pop-close" title="关闭" @click="pops.archive = false">✕</button>
+      </div>
+
+      <div class="sns-arch-stats">
+        <div class="sns-arch-stat">
+          <span class="num">{{ archiveStats.total_posts || 0 }}</span>
+          <span class="lbl">已永久留档</span>
+        </div>
+        <div class="sns-arch-stat" :class="{ warn: (archiveStats.missing_posts || 0) > 0 }">
+          <span class="num">{{ archiveStats.missing_posts || 0 }}</span>
+          <span class="lbl">已过期仍保留</span>
+        </div>
+        <div class="sns-arch-stat">
+          <span class="num">{{ archiveStats.media_files || 0 }}</span>
+          <span class="lbl">本地高清媒体{{ archiveMediaRunning ? ' · 拉取中' : '' }}</span>
+        </div>
+      </div>
+
+      <label class="sns-arch-switch">
+        <input type="checkbox" v-model="archiveDraft.enabled">
+        <span>
+          <b>开启后台自动留档监控</b>
+          <small>电脑挂着微信刷过朋友圈后，几秒内自动永久存盘（只增不删）</small>
+        </span>
+      </label>
+
+      <div class="sns-exp-target">
+        <div class="sns-exp-tabs" role="tablist">
+          <button type="button" class="sns-exp-tab" :class="{ on: archiveDraft.mode === 'selected' }"
+                  @click="archiveDraft.mode = 'selected'">指定重点好友{{ archiveDraft.targets.length ? ` (${archiveDraft.targets.length})` : '' }}</button>
+          <button type="button" class="sns-exp-tab" :class="{ on: archiveDraft.mode === 'all' }"
+                  @click="archiveDraft.mode = 'all'">全部好友</button>
+        </div>
+
+        <div v-if="archiveDraft.mode === 'selected'" class="sns-exp-picker">
+          <div class="sns-exp-tags" v-if="archiveDraft.targets.length">
+            <span v-for="u in archiveDraft.targets" :key="u" class="sns-exp-tag">
+              {{ friendDisplay(u) }}
+              <button type="button" title="移除" @click="toggleArchiveDraftTarget(u)">×</button>
+            </span>
+          </div>
+          <div class="sns-exp-search-row">
+            <input class="sns-exp-search" v-model="archiveUserQuery" placeholder="搜索昵称 / 备注 / 微信号，勾选要重点监控的人…">
+            <button type="button" class="sns-btn-ghost" v-if="archiveDraft.targets.length"
+                    @click="archiveDraft.targets = []">清空</button>
+          </div>
+          <div class="sns-exp-user-list">
+            <label v-for="f in archiveFilteredFriends" :key="f.username" class="sns-exp-user-row"
+                   :class="{ on: archiveDraft.targets.includes(f.username) }">
+              <input type="checkbox" :checked="archiveDraft.targets.includes(f.username)"
+                     @change="toggleArchiveDraftTarget(f.username)">
+              <sns-ava :username="f.username" :display="f.display" :size="30"></sns-ava>
+              <span class="who">
+                <span class="nm">{{ f.display || f.username }}</span>
+                <span class="un">{{ f.username }}</span>
+              </span>
+              <span class="cnt">
+                <span class="sns-arch-user-tag" v-if="archiveCountOf(f.username)">留档 {{ archiveCountOf(f.username) }}</span>
+                {{ f.count }} 条
+              </span>
+            </label>
+            <div v-if="!archiveFilteredFriends.length" class="sns-user-empty">
+              {{ friendsLoaded ? '没有匹配的联系人' : '正在加载联系人列表…' }}
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <div class="sns-arch-opts">
+        <label class="f-chk">
+          <input type="checkbox" v-model="archiveDraft.auto_media">
+          自动抢存原图 / 视频 / 实况照片到本地（防链接过期裂图）
+        </label>
+        <label class="f-chk">
+          <input type="checkbox" v-model="archiveDraft.notify_new">
+          监控对象发新朋友圈时弹出系统通知提醒
+        </label>
+      </div>
+
+      <div class="sns-arch-tip">
+        提示：仅对开启监控后电脑微信刷到的动态持续累加留档；过期历史记录微信服务器不会下发。
+      </div>
+
+      <div class="sns-exp-actions">
+        <button type="button" class="sns-btn-ghost" :disabled="archiveBusy" @click="runArchiveSyncNow">
+          {{ archiveBusy ? '处理中…' : '立即扫描补档' }}
+        </button>
+        <div class="sns-arch-right-btns">
+          <button type="button" class="sns-btn-ghost" v-if="archiveStats.total_posts > 0"
+                  @click="toggleOnlyArchived(); pops.archive = false">
+            {{ onlyArchived ? '查看全部' : '只看留档' }}
+          </button>
+          <button type="button" class="sns-btn-primary" :disabled="archiveBusy" @click="saveArchiveConfig">
+            保存监控设置
+          </button>
+        </div>
       </div>
     </div>
 
