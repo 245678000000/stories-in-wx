@@ -1,7 +1,7 @@
 {
   "version": "5.11.0",
-  "date": "2026-12-08 21:35:00",
-  "notes": "v5.11.0: 朋友圈永久留档监控（防3天/半年可见过期与删圈+自动抢存原图） + 朋友圈与聊天记录 Word/PDF 导出 + 年度报告8张高清图集ZIP与永久缓存 + 微信收藏笔记图文与引用修复",
+  "date": "2026-12-08 13:50:29",
+  "notes": "v5.11.0: 朋友圈永久留档监控（防3天/半年可见过期）+ 朋友圈与聊天记录 Word/PDF 导出 + 年度报告8张高清图集ZIP与永久缓存 + 微信收藏笔记原图与引用修复",
   "assets": {
     "windows": "https://github.com/245678000000/stories-in-wx/releases/download/v5.11.0/stories-in-wx-v5.11.0-windows-x64.exe",
     "macos_dmg": "https://github.com/245678000000/stories-in-wx/releases/download/v5.11.0/stories-in-wx-v5.11.0-macos.dmg"
