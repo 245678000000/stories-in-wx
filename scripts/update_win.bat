@@ -7,7 +7,7 @@ echo   stories-in-wx 自动更新
 echo ============================================
 echo.
 
-set REPO=ImUpXuu/SIWX
+set REPO=245678000000/stories-in-wx
 set RAW=https://raw.gh.1s.fan/%REPO%/main
 set GH_RAW=https://raw.githubusercontent.com/%REPO%/main
 
@@ -86,7 +86,7 @@ echo.
 echo ============================================
 echo   更新完成！正在启动 stories-in-wx...
 echo ============================================
-start "" "%~dp0..\stories-in-wx.exe" serve
+start "" "%~dp0..\stories-in-wx.exe"
 timeout /t 3 /nobreak >nul
 exit /b 0
 

@@ -1547,26 +1547,14 @@ def _start_auto_sync_scheduler() -> None:
     threading.Thread(target=_loop, name="siwx-auto-sync", daemon=True).start()
 
 
-def run_server(host="127.0.0.1", port=8787, open_browser=True,
-               trust_lan=False) -> None:
-    """serve 模式：rich TUI 状态栏 + 日志流，Flask 完全静默。
-
-    trust_lan：绑定非回环地址时必须由 CLI 显式确认（审计 S2）——局域网内
-    任何设备都能无凭证触发导出等操作，需用户知情方可开启。"""
+def _start_background_services(host: str, port: int, trust_lan: bool = False) -> threading.Thread:
+    """启动全部后台调度（自动同步、定时日报、近实时同步）与静默 Flask 服务线程。"""
+    import contextlib as _cl
+    import io
     import logging
-    import time as _time
-
-    from siwx import media, tui, keystore
 
     _BOUND["host"] = host
     _BOUND["trust_lan"] = bool(trust_lan)
-
-    tui.banner()
-    tui.log(f"控制台 http://{host}:{port} · 按 Ctrl+C 停止")
-
-    # 媒体解密事件 → 结构化轨（默认实现已走 logger.detailed）+ TUI 实时流
-    _base_event = media.event
-    media.event = lambda msg: (_base_event(msg), tui.log(msg))
 
     # 彻底关闭 Flask/werkzeug 所有日志
     logging.getLogger("werkzeug").handlers = []
@@ -1593,6 +1581,76 @@ def run_server(host="127.0.0.1", port=8787, open_browser=True,
         return False
 
     _live_sync.start(is_busy=_is_heavy_busy, on_updated=_invalidate_status_scan)
+
+    def _run_flask():
+        # 自动更新重启时旧进程还占着端口：先探活等它退出再绑定，
+        # 否则新进程的 Flask 线程直接 EADDRINUSE 死掉。最多等 ~30s。
+        import socket as _socket
+        deadline = time.time() + 30
+        while time.time() < deadline:
+            try:
+                with _socket.create_connection((host, port), timeout=0.5):
+                    time.sleep(0.5)  # 端口仍被监听 → 等旧进程退出
+            except OSError:
+                break  # 连不上 = 端口已释放
+        with _cl.redirect_stdout(io.StringIO()), \
+             _cl.redirect_stderr(io.StringIO()):
+            app.run(host=host, port=port, threaded=True,
+                    debug=False, use_reloader=False)
+
+    server_thread = threading.Thread(target=_run_flask, name="siwx-flask", daemon=True)
+    server_thread.start()
+    return server_thread
+
+
+def run_desktop_server(host: str = "127.0.0.1", port: int | None = None) -> int:
+    """无黑框原生独立桌面窗口模式：静默起服务 + 自动选端口/复用单实例 + 打开独立窗口。
+
+    窗口关闭后自动退出进程，不残留后台僵尸服务，也不依赖任何控制台交互。
+    """
+    from siwx import desktop_win
+
+    preferred = int(port) if port else desktop_win.PREFERRED_DESKTOP_PORT
+    chosen_port, reuse_existing = desktop_win.choose_desktop_port(host, preferred=preferred)
+    url = f"http://{host}:{chosen_port}"
+
+    if reuse_existing:
+        log.info("desktop", f"检测到已有本地实例运行在 {url}，直接唤起独立桌面窗口")
+        return desktop_win.launch_desktop_window(url, wait_until_closed=False)
+
+    try:
+        _start_background_services(host, chosen_port, trust_lan=False)
+        if not desktop_win.wait_for_server(host, chosen_port, timeout=15.0):
+            desktop_win.show_error_dialog(
+                "Stories in WX 启动失败",
+                f"本地服务未能在端口 {chosen_port} 就绪，请检查防火墙或查看日志目录。",
+            )
+            return 1
+        return desktop_win.launch_desktop_window(url, wait_until_closed=True)
+    except Exception as e:
+        desktop_win.show_error_dialog(
+            "Stories in WX 运行异常",
+            f"启动独立桌面窗口时发生错误：{e}",
+        )
+        return 1
+
+
+def run_server(host="127.0.0.1", port=8787, open_browser=True,
+               trust_lan=False) -> None:
+    """serve 模式：rich TUI 状态栏 + 日志流，Flask 完全静默。
+
+    trust_lan：绑定非回环地址时必须由 CLI 显式确认（审计 S2）——局域网内
+    任何设备都能无凭证触发导出等操作，需用户知情方可开启。"""
+    from siwx import media, tui, keystore
+
+    tui.banner()
+    tui.log(f"控制台 http://{host}:{port} · 按 Ctrl+C 停止")
+
+    # 媒体解密事件 → 结构化轨（默认实现已走 logger.detailed）+ TUI 实时流
+    _base_event = media.event
+    media.event = lambda msg: (_base_event(msg), tui.log(msg))
+
+    _start_background_services(host, port, trust_lan=trust_lan)
 
     # URL 打开
     url = f"http://{host}:{port}"
@@ -1626,29 +1684,6 @@ def run_server(host="127.0.0.1", port=8787, open_browser=True,
                 log.warn("server", f"TUI 状态栏数据采集连续失败 {status_fail['n']} 次"
                                    f"（状态栏将长期显示 …）: {type(e).__name__}: {e}")
         return d
-
-    # Flask 后台线程（完全静默：启动横幅+运行时日志全部吞掉）
-    import io
-    import contextlib as _cl
-
-    def _run_flask():
-        # 自动更新重启时旧进程还占着端口：先探活等它退出再绑定，
-        # 否则新进程的 Flask 线程直接 EADDRINUSE 死掉。最多等 ~30s。
-        import socket as _socket
-        deadline = time.time() + 30
-        while time.time() < deadline:
-            try:
-                with _socket.create_connection((host, port), timeout=0.5):
-                    time.sleep(0.5)  # 端口仍被监听 → 等旧进程退出
-            except OSError:
-                break  # 连不上 = 端口已释放
-        with _cl.redirect_stdout(io.StringIO()), \
-             _cl.redirect_stderr(io.StringIO()):
-            app.run(host=host, port=port, threaded=True,
-                    debug=False, use_reloader=False)
-
-    server_thread = threading.Thread(target=_run_flask, daemon=True)
-    server_thread.start()
 
     # 主线程：常驻状态栏（Ctrl+C 退出）
     tui.run_live_status(_status_getter, lambda: None)

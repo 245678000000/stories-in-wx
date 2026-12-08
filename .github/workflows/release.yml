@@ -170,10 +170,15 @@ jobs:
       - name: PyInstaller 打包 (exe)
         run: pyinstaller --clean -y packaging/siwx-win.spec
       # 冒烟：产物连 --help 都跑不起来时，后面再算 SHA256 / 发 Release 毫无意义。
-      # 用 bash 而不是 PowerShell，省掉 $LASTEXITCODE 手工判断（bash -e 直接失败）。
+      # Windows 已切换为无黑框 GUI 子系统（console=False），这里通过管道捕获 stdout，
+      # 同时验证退出码为 0 且帮助文本正常输出（防止 GUI 子系统静默吞输出）。
       - name: 产物冒烟（--help）
         shell: bash
-        run: dist/stories-in-wx.exe --help
+        run: |
+          set -euo pipefail
+          out="$(dist/stories-in-wx.exe --help 2>&1)"
+          echo "$out"
+          echo "$out" | grep -q "stories-in-wx"
       - name: 重命名产物
         run: |
           $tag = "${{ github.ref_name }}"

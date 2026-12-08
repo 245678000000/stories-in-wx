@@ -33,12 +33,17 @@ a = Analysis(
 )
 pyz = PYZ(a.pure)
 
+ICON_FILE = ROOT / "packaging" / "app.ico"
+
 exe = EXE(
     pyz,
     a.scripts,
     a.binaries,
     a.datas,
     name="stories-in-wx",
-    console=True,
+    # GUI 子系统（无黑框终端）：双击直接弹出独立桌面窗口；
+    # 命令行传参（--help / auto / mcp / doctor）由 siwx.desktop_win.setup_windows_gui_stdio 桥接输出。
+    console=False,
+    icon=str(ICON_FILE) if ICON_FILE.is_file() else None,
     upx=False,
 )

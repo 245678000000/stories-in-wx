@@ -129,7 +129,8 @@ _LOOPBACK_HOSTS = {"127.0.0.1", "localhost", "::1", ""}
 
 
 def cmd_serve(args) -> int:
-    from siwx.server import run_server
+    from siwx import desktop_win
+    from siwx.server import run_desktop_server, run_server
     # 审计 S2：绑定非回环地址 = 局域网内任何设备可无凭证访问全部 API
     # （触发导出、读日志等），必须显式 --trust-lan 确认。
     host = (getattr(args, "host", "") or "").strip()
@@ -137,7 +138,18 @@ def cmd_serve(args) -> int:
         print(f"错误: --host {host} 会把控制台暴露给局域网（API 无鉴权）。\n"
               f"如确需局域网访问，请加 --trust-lan 显式确认风险。", file=sys.stderr)
         return 2
-    run_server(host, args.port, open_browser=not args.no_open,
+    use_desktop = desktop_win.should_use_desktop_mode(
+        force_desktop=bool(getattr(args, "desktop", False)),
+        force_browser=bool(getattr(args, "browser", False)),
+        no_open=bool(getattr(args, "no_open", False)),
+        trust_lan=bool(getattr(args, "trust_lan", False)),
+        host=host or "127.0.0.1",
+    )
+    if use_desktop:
+        port = getattr(args, "port", None)
+        return run_desktop_server(host or "127.0.0.1", port=port)
+    port = getattr(args, "port", None) or 8787
+    run_server(host or "127.0.0.1", port, open_browser=not args.no_open,
                trust_lan=bool(getattr(args, "trust_lan", False)))
     return 0
 
@@ -285,10 +297,16 @@ def main() -> int:
     p_dec.add_argument("--out", default=None)
     p_dec.set_defaults(fn=cmd_decrypt)
 
-    p_serve = sub.add_parser("serve", parents=[common], help="Web 控制台")
+    p_serve = sub.add_parser("serve", parents=[common], help="Web 控制台（Windows 打包版默认无黑框独立桌面窗口）")
     p_serve.add_argument("--host", default="127.0.0.1")
-    p_serve.add_argument("--port", type=int, default=8787)
-    p_serve.add_argument("--no-open", action="store_true")
+    p_serve.add_argument("--port", type=int, default=None,
+                         help="监听端口（独立桌面窗口默认 18799，浏览器模式默认 8787）")
+    p_serve.add_argument("--no-open", action="store_true",
+                         help="仅启动后台服务，不自动弹出窗口或浏览器")
+    p_serve.add_argument("--desktop", action="store_true",
+                         help="以无地址栏独立桌面窗口模式启动")
+    p_serve.add_argument("--browser", action="store_true",
+                         help="回退传统控制台 + 系统默认浏览器模式")
     p_serve.add_argument("--trust-lan", action="store_true",
                          help="绑定非回环地址时必须显式确认（API 无鉴权，"
                               "局域网内任何设备均可访问）")
@@ -338,9 +356,10 @@ def main() -> int:
         from siwx import loglevel
         loglevel.startup()
     if not getattr(args, "cmd", None):
-        # 裸跑（双击 exe）→ 默认启动 Web 控制台
-        return cmd_serve(argparse.Namespace(host="127.0.0.1", port=8787,
-                                            no_open=False))
+        # 裸跑（双击 exe）→ Windows 打包版自动走无黑框独立桌面窗口，源码态走 Web 控制台
+        return cmd_serve(argparse.Namespace(host="127.0.0.1", port=None,
+                                            no_open=False, desktop=False,
+                                            browser=False, trust_lan=False))
     try:
         return args.fn(args)
     except KeyboardInterrupt:

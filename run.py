@@ -79,6 +79,17 @@ def _run_wxgf_worker(dll: str) -> int:
 
 
 if __name__ == "__main__":
+    # PyInstaller 打包后必须最先调用：multiprocessing 子进程以本 exe
+    # 重新拉起时，由 freeze_support 分流到 spawn_main，避免整包重跑 CLI
+    from multiprocessing import freeze_support
+    freeze_support()
+    # Windows 无黑框打包态（console=False）：双击时 0 黑窗并兜底 devnull，
+    # 命令行带参（--help / auto / mcp / doctor）时静默附着父终端或保留管道流。
+    try:
+        from siwx.desktop_win import setup_windows_gui_stdio
+        setup_windows_gui_stdio(sys.argv[1:])
+    except Exception:
+        pass
     # 控制台编码兜底：cp1252 等西文控制台编不了中文——argparse 打印 --help
     # 会直接 UnicodeEncodeError 崩掉（CI 冒烟与英语区 Windows 用户都会踩）。
     # 只把不可编码字符降级为替换符，不改变 UTF-8 控制台的行为。
@@ -89,10 +100,6 @@ if __name__ == "__main__":
                 _stream.reconfigure(errors="replace")
         except (AttributeError, OSError, ValueError):
             pass
-    # PyInstaller 打包后必须最先调用：multiprocessing 子进程以本 exe
-    # 重新拉起时，由 freeze_support 分流到 spawn_main，避免整包重跑 CLI
-    from multiprocessing import freeze_support
-    freeze_support()
     _argv = sys.argv[1:]
     if _argv and _argv[0] == _WXGF_WORKER_FLAG:
         # 必须在 `from siwx.cli import main`（argparse 构造）之前处理
