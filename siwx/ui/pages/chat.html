@@ -12,9 +12,10 @@
         </button>
       </div>
       <div class="c-quick-tools">
-        <button id="c-global-search-btn" class="c-qt-btn" type="button" title="跨会话搜索全库聊天记录 (⌘⇧F)">🔍 全库搜消息</button>
+        <button id="c-global-search-btn" class="c-qt-btn" type="button" title="跨会话搜索全库聊天记录 (⌘⇧F)">🔍 全库搜</button>
         <button id="c-revoke-btn" class="c-qt-btn" type="button" title="查看本地实时留痕的撤回原消息">↩️ 防撤回</button>
         <button id="c-contact-log-btn" class="c-qt-btn" type="button" title="查看新增好友、备注变更与群聊变动">📋 变动</button>
+        <button id="c-alerts-btn" class="c-qt-btn" type="button" title="红包极速提醒与免打扰群关键词哨兵（纯本地只读）"><span class="c-alert-dot" aria-hidden="true"></span>🔔 提醒</button>
       </div>
     </div>
     <div id="c-sessions"></div>
@@ -154,6 +155,137 @@
     </div>
     <div id="c-tool-body" class="c-gsearch-body"></div>
   </div>
+</div>
+
+<!-- 实时提醒中心弹窗（红包极速强提醒 + 免打扰群关键词哨兵） -->
+<div class="c-modal hidden" id="c-alerts-modal" role="dialog" aria-modal="true" aria-labelledby="c-alerts-title">
+  <div class="c-modal-card c-modal-wide c-al-modal-card">
+    <div class="c-modal-head">
+      <div class="c-al-head-title">
+        <b id="c-alerts-title">🔔 实时提醒中心</b>
+        <span id="c-alerts-badge" class="c-al-badge">未开启</span>
+      </div>
+      <div class="c-members-ops">
+        <button id="c-alerts-test-btn" class="c-action" type="button" title="立即发送一条测试桌面通知并播放提示音">测试提醒</button>
+        <button id="c-alerts-wx-btn" class="c-action" type="button" title="一键把微信窗口唤起到前台">切到微信</button>
+        <button id="c-alerts-close" class="c-icon-btn" aria-label="关闭">×</button>
+      </div>
+    </div>
+    <div class="c-al-body">
+      <div class="c-al-master">
+        <div class="c-al-master-info">
+          <b>启用实时提醒（专治免打扰群）</b>
+          <span>纯本地只读监听落盘消息，绝不注入微信、绝不自动拆红包，零封号风险</span>
+        </div>
+        <label class="c-switch" title="开启或关闭实时提醒">
+          <input type="checkbox" id="c-al-enabled">
+          <span class="c-switch-track"></span>
+        </label>
+      </div>
+
+      <div class="c-al-tabs" role="tablist">
+        <button id="c-al-tab-rules" class="c-al-tab on" type="button" role="tab" aria-selected="true" data-al-tab="rules">提醒规则</button>
+        <button id="c-al-tab-events" class="c-al-tab" type="button" role="tab" aria-selected="false" data-al-tab="events">捕获记录 <span id="c-al-today-pill" class="c-al-pill hidden">0</span></button>
+      </div>
+
+      <div id="c-al-pane-rules" class="c-al-pane">
+        <div class="c-al-section">
+          <div class="c-al-sec-title">监听项目</div>
+          <label class="c-al-row">
+            <span class="c-al-row-txt">
+              <b>🧧 微信红包极速提醒</b>
+              <small>识别群聊与私聊新红包并提取祝福语，自动排除普通转账</small>
+            </span>
+            <input type="checkbox" id="c-al-rp" checked>
+          </label>
+          <label class="c-al-row">
+            <span class="c-al-row-txt">
+              <b>⚡ 极速同步模式（约 1 秒内送达）</b>
+              <small>开启提醒时自动提速实时同步至 0.5 秒探测，关闭提醒后自动恢复省电节拍</small>
+            </span>
+            <input type="checkbox" id="c-al-fast" checked>
+          </label>
+          <label class="c-al-row">
+            <span class="c-al-row-txt">
+              <b>🔑 免打扰群关键词哨兵</b>
+              <small>命中关注词立即强提醒，不再错过免打扰大群里的关键通知</small>
+            </span>
+            <input type="checkbox" id="c-al-kw-on">
+          </label>
+          <div id="c-al-kw-wrap" class="c-al-kw-wrap hidden">
+            <textarea id="c-al-keywords" rows="2" placeholder="输入关注关键词，用逗号或换行分隔，例如：急事, 发票, 会议, 开抢"></textarea>
+          </div>
+        </div>
+
+        <div class="c-al-section">
+          <div class="c-al-sec-title">提醒方式</div>
+          <div class="c-al-checks">
+            <label class="c-al-chk"><input type="checkbox" id="c-al-sound" checked> <span>🔊 清脆提示音（红包双响）</span></label>
+            <label class="c-al-chk"><input type="checkbox" id="c-al-sysnotify" checked> <span>🖥 系统桌面通知弹窗</span></label>
+            <label class="c-al-chk"><input type="checkbox" id="c-al-ignore-self" checked> <span>🙅 忽略自己发出的消息</span></label>
+            <label class="c-al-chk"><input type="checkbox" id="c-al-auto-wx"> <span>🚀 收到红包自动切到微信窗口</span></label>
+          </div>
+        </div>
+
+        <div class="c-al-section">
+          <div class="c-al-sec-title">监听范围</div>
+          <div class="c-al-scope" id="c-al-scope">
+            <button type="button" class="c-al-scope-btn on" data-scope="all">全部会话</button>
+            <button type="button" class="c-al-scope-btn" data-scope="groups">仅群聊（推荐）</button>
+            <button type="button" class="c-al-scope-btn" data-scope="whitelist">仅选定白名单</button>
+          </div>
+          <div id="c-al-whitelist-box" class="c-al-picker hidden">
+            <div class="c-al-picker-head">
+              <input type="text" id="c-al-wl-q" placeholder="筛选要重点监听的群聊或联系人…">
+              <span id="c-al-wl-cnt" class="c-al-picker-cnt">已选 0 个</span>
+            </div>
+            <div id="c-al-wl-list" class="c-al-picker-list"></div>
+          </div>
+          <details id="c-al-ignore-details" class="c-al-details">
+            <summary>屏蔽名单（忽略这些群或会话）<span id="c-al-ig-cnt" class="c-al-picker-cnt">已屏蔽 0 个</span></summary>
+            <div class="c-al-picker">
+              <div class="c-al-picker-head">
+                <input type="text" id="c-al-ig-q" placeholder="筛选要屏蔽不提醒的群聊或联系人…">
+              </div>
+              <div id="c-al-ig-list" class="c-al-picker-list"></div>
+            </div>
+          </details>
+        </div>
+
+        <div class="c-al-foot">
+          <span class="c-al-foot-tip">开启后仅对新收到的消息触发提醒，绝不回放历史旧红包</span>
+          <button id="c-al-save" class="c-action c-action-primary" type="button">保存规则</button>
+        </div>
+      </div>
+
+      <div id="c-al-pane-events" class="c-al-pane hidden">
+        <div class="c-al-ev-bar">
+          <span id="c-al-events-summary" class="c-al-ev-summary">今日捕获：红包 0 个 · 关键词 0 条</span>
+          <div class="c-members-ops">
+            <button id="c-al-events-refresh" class="c-action" type="button">刷新</button>
+            <button id="c-al-events-clear" class="c-action" type="button">清空记录</button>
+          </div>
+        </div>
+        <div id="c-al-events-list" class="c-al-events-list">
+          <div class="c-empty">暂无提醒记录，开启提醒后新捕获的红包与关键词会实时出现在这里</div>
+        </div>
+      </div>
+    </div>
+  </div>
+</div>
+
+<!-- 页内实时提醒浮卡（右上角滑入，支持一键切微信/跳原文） -->
+<div id="c-alert-banner" class="c-alert-banner hidden" role="status" aria-live="polite">
+  <div class="c-ab-ico" id="c-ab-ico">🧧</div>
+  <div class="c-ab-main">
+    <div class="c-ab-title" id="c-ab-title">红包提醒</div>
+    <div class="c-ab-body" id="c-ab-body"></div>
+    <div class="c-ab-ops">
+      <button id="c-ab-wx" class="c-ab-btn primary" type="button">切到微信</button>
+      <button id="c-ab-jump" class="c-ab-btn" type="button">看原文</button>
+    </div>
+  </div>
+  <button id="c-ab-close" class="c-ab-close" type="button" aria-label="关闭提醒">×</button>
 </div>
 
 <!-- 页内沉浸式媒体灯箱（图片缩放旋转翻页 + 视频倍速 + 实况照片 + 会话媒体墙） -->

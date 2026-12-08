@@ -545,6 +545,99 @@ def tool_export_sns(args) -> str:
     return _json(res)
 
 
+def tool_get_group_members(args: dict) -> str:
+    """查询指定群聊的成员列表（含群昵称、好友备注、群内角色与本群发言数）。"""
+    account = (args.get("account") or "").strip()
+    chat = (args.get("chat") or "").strip()
+    if not chat:
+        raise ValueError("缺少 chat 参数")
+    acc = _acc_dir(account)
+    from siwx.api_chat import _collect_group_members
+    names = _contact_names(acc)
+    members = _collect_group_members(acc, account, chat)
+    limit = max(1, min(int(args.get("limit") or 200), 1000))
+    return _json({
+        "account": account,
+        "chat": chat,
+        "display": names.get(chat, chat),
+        "total": len(members),
+        "members": members[:limit],
+    })
+
+
+def tool_search_all_messages(args: dict) -> str:
+    """跨会话全库搜索聊天记录（含离线语音转写文本），返回命中列表与按会话聚合统计。"""
+    account = (args.get("account") or "").strip()
+    keyword = (args.get("keyword") or args.get("q") or "").strip()
+    if not keyword:
+        raise ValueError("缺少 keyword 参数")
+    kind = (args.get("kind") or "").strip()
+    include_official = bool(args.get("include_official", False))
+    limit = max(1, min(int(args.get("limit") or 50), 200))
+    acc = _acc_dir(account)
+    from siwx.api_chat import run_global_search
+    res = run_global_search(
+        acc, account, keyword,
+        kind=kind, include_official=include_official, limit=limit,
+    )
+    return _json(res)
+
+
+def tool_list_daily_reports(args: dict) -> str:
+    """列出已生成的 AI 群聊日报历史（可按群聊筛选）。"""
+    account = (args.get("account") or "").strip()
+    _acc_dir(account)
+    chat = (args.get("chat") or "").strip()
+    limit = max(1, min(int(args.get("limit") or 30), 100))
+    from siwx import daily_report
+    items = daily_report.list_reports(account, chat=chat, limit=limit)
+    return _json({"account": account, "total": len(items), "reports": items})
+
+
+def tool_get_daily_report(args: dict) -> str:
+    """读取单篇 AI 群聊日报的结构化内容与 Markdown 全文。"""
+    account = (args.get("account") or "").strip()
+    _acc_dir(account)
+    report_id = (args.get("report_id") or "").strip()
+    if not report_id:
+        raise ValueError("缺少 report_id 参数")
+    chat = (args.get("chat") or "").strip()
+    from siwx import daily_report
+    report = daily_report.get_report(account, report_id, chat=chat)
+    if not report:
+        raise ValueError(f"未找到日报: {report_id}")
+    return _json({
+        "report": report,
+        "markdown": daily_report.render_markdown(report),
+    })
+
+
+def tool_generate_daily_report(args: dict) -> str:
+    """为指定群聊生成并保存一份 AI 群聊日报，返回结构化日报与 Markdown 全文。"""
+    account = (args.get("account") or "").strip()
+    _acc_dir(account)
+    chat = (args.get("chat") or "").strip()
+    if not chat:
+        raise ValueError("缺少 chat 参数（群聊 username，如 xxx@chatroom）")
+    from siwx import daily_report
+    report = daily_report.generate_daily_report_sync(
+        account=account,
+        chat=chat,
+        range_mode=(args.get("range_mode") or "today").strip(),
+        start_date=(args.get("start_date") or "").strip(),
+        end_date=(args.get("end_date") or "").strip(),
+        template_id=(args.get("template_id") or "editorial").strip(),
+        engine_id=(args.get("engine_id") or "").strip(),
+        model=(args.get("model") or "").strip(),
+        extra_focus=(args.get("extra_focus") or "").strip(),
+        source="mcp",
+    )
+    return _json({
+        "report": report,
+        "markdown": daily_report.render_markdown(report),
+    })
+
+
 TOOLS = [
     {"name": "get_status",
      "description": "获取运行状态：微信是否在线、已解密账号列表、密钥库条数",
@@ -621,6 +714,47 @@ TOOLS = [
                          "end": {"type": "string", "description": "结束时间（unix 秒或 YYYY-MM-DD）"},
                          "limit": {"type": "integer", "description": "最多导出条数"},
                          "media": {"type": "boolean", "description": "是否从 CDN 下载媒体（较慢），默认 false"}}}},
+    {"name": "get_group_members",
+     "description": "查询指定群聊的成员名单（含群昵称、备注、微信号、群主/管理员身份与本群发言数）",
+     "inputSchema": {"type": "object", "required": ["account", "chat"],
+                     "properties": {
+                         "account": {"type": "string", "description": "账号 wxid"},
+                         "chat": {"type": "string", "description": "群聊 username（以 @chatroom 结尾）"},
+                         "limit": {"type": "integer", "description": "返回人数上限，默认 200"}}}},
+    {"name": "search_all_messages",
+     "description": "全库跨会话全文搜索（自动联合本地离线语音转写文本），返回命中片段与按会话统计",
+     "inputSchema": {"type": "object", "required": ["account", "keyword"],
+                     "properties": {
+                         "account": {"type": "string", "description": "账号 wxid"},
+                         "keyword": {"type": "string", "description": "搜索关键词"},
+                         "kind": {"type": "string", "description": "可选类型过滤：text/link/voice/record"},
+                         "include_official": {"type": "boolean", "description": "是否包含公众号消息，默认 false"},
+                         "limit": {"type": "integer", "description": "返回条数上限，默认 50"}}}},
+    {"name": "list_daily_reports",
+     "description": "列出某账号已生成的 AI 群聊日报历史记录（支持按群聊过滤）",
+     "inputSchema": {"type": "object", "required": ["account"],
+                     "properties": {
+                         "account": {"type": "string", "description": "账号 wxid"},
+                         "chat": {"type": "string", "description": "可选，限定某群聊 username"},
+                         "limit": {"type": "integer", "description": "条数上限，默认 30"}}}},
+    {"name": "get_daily_report",
+     "description": "读取指定 AI 群聊日报的完整结构化内容与 Markdown 全文",
+     "inputSchema": {"type": "object", "required": ["account", "report_id"],
+                     "properties": {
+                         "account": {"type": "string", "description": "账号 wxid"},
+                         "report_id": {"type": "string", "description": "日报 ID，来自 list_daily_reports"},
+                         "chat": {"type": "string", "description": "可选，群聊 username（加速定位）"}}}},
+    {"name": "generate_daily_report",
+     "description": "调用内置 AI 群聊日报引擎为指定群聊生成并保存一份群聊日报",
+     "inputSchema": {"type": "object", "required": ["account", "chat"],
+                     "properties": {
+                         "account": {"type": "string", "description": "账号 wxid"},
+                         "chat": {"type": "string", "description": "群聊 username（以 @chatroom 结尾）"},
+                         "range_mode": {"type": "string", "description": "时间范围：today / yesterday / 7d / custom，默认 today"},
+                         "start_date": {"type": "string", "description": "custom 模式开始日期 YYYY-MM-DD"},
+                         "end_date": {"type": "string", "description": "custom 模式结束日期 YYYY-MM-DD"},
+                         "template_id": {"type": "string", "description": "版式：editorial / wechat-card / morning-paper / slate-brief / desk-board"},
+                         "extra_focus": {"type": "string", "description": "可选额外关注重点"}}}},
 ]
 
 _HANDLERS = {
@@ -635,6 +769,11 @@ _HANDLERS = {
     "get_sns_detail": tool_get_sns_detail,
     "get_sns_friends": tool_get_sns_friends,
     "export_sns": tool_export_sns,
+    "get_group_members": tool_get_group_members,
+    "search_all_messages": tool_search_all_messages,
+    "list_daily_reports": tool_list_daily_reports,
+    "get_daily_report": tool_get_daily_report,
+    "generate_daily_report": tool_generate_daily_report,
 }
 
 

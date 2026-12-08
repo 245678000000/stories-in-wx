@@ -2922,28 +2922,24 @@ def _table_to_chat_map(acc: Path) -> dict[str, str]:
     return tmap
 
 
-@bp.get("/search")
-def global_search():
-    """全库跨会话全文搜索：支持关键词、消息类型筛选，自动联合搜索本地语音转写。"""
-    account = request.args.get("account", "")
-    q = (request.args.get("q") or "").strip()
-    kind = (request.args.get("kind") or "").strip()
-    include_official = request.args.get("include_official", "") in ("1", "true")
-    limit_raw = _int_arg("limit", 100)
-    if limit_raw is None:
-        return jsonify({"error": "limit 参数无效"}), 400
-    limit = max(1, min(limit_raw, 300))
-
+def run_global_search(
+    acc: Path,
+    account: str,
+    q: str,
+    kind: str = "",
+    include_official: bool = False,
+    limit: int = 100,
+) -> dict:
+    """全库跨会话全文搜索核心实现（供 HTTP API 与 MCP 工具共用）。"""
+    q = (q or "").strip()
+    kind = (kind or "").strip()
+    limit = max(1, min(int(limit or 100), 300))
     if not q:
-        return jsonify({"error": "请输入搜索关键词"}), 400
+        raise ValueError("请输入搜索关键词")
     if len(q) > 200:
-        return jsonify({"error": "搜索关键词过长（≤200 字符）"}), 400
+        raise ValueError("搜索关键词过长（<=200 字符）")
     if kind and kind not in _KIND_TYPES:
-        return jsonify({"error": f"kind 参数无效: {kind}"}), 400
-
-    acc = _acc_dir_or_none(account)
-    if acc is None:
-        return jsonify({"error": "账号不存在或未解密"}), 404
+        raise ValueError(f"kind 参数无效: {kind}")
 
     q_low = q.lower()
     type_set = _KIND_TYPES.get(kind, ()) if kind else ()
@@ -3088,14 +3084,42 @@ def global_search():
                 rec["latest_ts"] = h["ts"]
     by_chat = sorted(by_chat_map.values(), key=lambda x: (-x["count"], -x["latest_ts"]))[:40]
 
-    return jsonify({
+    return {
         "account": account,
         "q": q,
         "total": total_hits,
         "truncated": truncated,
         "by_chat": by_chat,
         "results": hits[:limit],
-    })
+    }
+
+
+@bp.get("/search")
+def global_search():
+    """全库跨会话全文搜索：支持关键词、消息类型筛选，自动联合搜索本地语音转写。"""
+    account = request.args.get("account", "")
+    q = (request.args.get("q") or "").strip()
+    kind = (request.args.get("kind") or "").strip()
+    include_official = request.args.get("include_official", "") in ("1", "true")
+    limit_raw = _int_arg("limit", 100)
+    if limit_raw is None:
+        return jsonify({"error": "limit 参数无效"}), 400
+    limit = max(1, min(limit_raw, 300))
+
+    if not q:
+        return jsonify({"error": "请输入搜索关键词"}), 400
+    if len(q) > 200:
+        return jsonify({"error": "搜索关键词过长（≤200 字符）"}), 400
+    if kind and kind not in _KIND_TYPES:
+        return jsonify({"error": f"kind 参数无效: {kind}"}), 400
+
+    acc = _acc_dir_or_none(account)
+    if acc is None:
+        return jsonify({"error": "账号不存在或未解密"}), 404
+
+    return jsonify(run_global_search(
+        acc, account, q, kind=kind, include_official=include_official, limit=limit,
+    ))
 
 
 @bp.get("/revokes")

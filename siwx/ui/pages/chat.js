@@ -42,13 +42,24 @@ const avaFailed = new Set();
 
 // ── 近实时无感同步状态 ──
 let liveTimer = null;
+let livePollMs = 2500;
 let liveVisHandler = null;
 let liveFocusHandler = null;
 let liveLastChatRev = -1;
+let liveLastAlertRev = -1;
 let liveEnabled = true;
 let liveRefreshing = false;
 let livePendingRev = -1;
 let liveStatusCache = null;
+
+// ── 实时提醒中心状态 ──
+let alertsConfig = null;
+let alertsTab = 'rules';
+let alertsScope = 'all';
+let alertsWhitelist = new Set();
+let alertsIgnore = new Set();
+let alertBannerTimer = null;
+let alertBannerEvent = null;
 
 function el(id) { return document.getElementById(id); }
 
@@ -179,7 +190,9 @@ async function init() {
   el('c-global-search-btn')?.addEventListener('click', openGlobalSearchModal);
   el('c-revoke-btn')?.addEventListener('click', () => openToolModal('revokes'));
   el('c-contact-log-btn')?.addEventListener('click', () => openToolModal('contacts'));
+  el('c-alerts-btn')?.addEventListener('click', openAlertsModal);
   bindExtraModals();
+  loadAlertsConfig(true).catch(() => {});
   el('c-ai').addEventListener('click', () => {
     if (!currentChat) { toast('先在左侧打开一个会话', true); return; }
     sessionStorage.setItem('siwx-ai-preset', JSON.stringify({
@@ -1704,11 +1717,22 @@ function updateLivePill(st) {
     if (txt) txt.textContent = '异常';
     btn.title = `${st.last_error}（点击可尝试重新探测或暂停）`;
   } else {
-    if (txt) txt.textContent = '实时';
+    const fast = !!st.fast_mode;
+    if (txt) txt.textContent = fast ? '极速' : '实时';
     const lastStr = fmtLiveSyncTime(st.last_sync_at);
     const wxStr = st.wechat_running ? '微信运行中' : '等待微信启动';
-    btn.title = `实时自动同步已开启（${wxStr} · 上次更新：${lastStr}）\n点击可暂停`;
+    const modeStr = fast ? '极速监听已开启（约 1 秒内捕获新红包与关键词）' : '实时自动同步已开启';
+    btn.title = `${modeStr}（${wxStr} · 上次更新：${lastStr}）\n点击可暂停`;
   }
+  syncLivePollInterval(!!(st.enabled && st.fast_mode));
+}
+
+function syncLivePollInterval(fast) {
+  const want = fast ? 1200 : 2500;
+  if (want === livePollMs || !liveTimer) return;
+  livePollMs = want;
+  clearInterval(liveTimer);
+  liveTimer = setInterval(() => pollLiveSync(false), livePollMs);
 }
 
 async function toggleLiveSync() {
@@ -1847,12 +1871,18 @@ function handleLiveStatus(st, isInit) {
   if (gone() || !st) return;
   updateLivePill(st);
   const rev = Number(st.chat_rev || 0);
+  const arev = Number(st.alert_rev || 0);
   if (isInit || liveLastChatRev < 0) {
     liveLastChatRev = rev;
+    liveLastAlertRev = arev;
     return;
   }
   if (rev > liveLastChatRev) {
     applyLiveRev(rev);
+  }
+  if (arev > liveLastAlertRev) {
+    liveLastAlertRev = arev;
+    onNewAlertCaptured();
   }
 }
 
@@ -1878,9 +1908,11 @@ async function pokeLiveSync() {
 function startLiveSync() {
   stopLiveSync();
   liveLastChatRev = -1;
+  liveLastAlertRev = -1;
   livePendingRev = -1;
+  livePollMs = 2500;
   pollLiveSync(true);
-  liveTimer = setInterval(() => pollLiveSync(false), 2500);
+  liveTimer = setInterval(() => pollLiveSync(false), livePollMs);
   liveVisHandler = () => {
     if (!document.hidden && !gone()) pokeLiveSync();
   };
@@ -2428,6 +2460,8 @@ async function openToolModal(mode) {
 async function jumpToChatAndTs(chatUsername, ts) {
   el('c-gsearch-modal')?.classList.add('hidden');
   el('c-tool-modal')?.classList.add('hidden');
+  el('c-alerts-modal')?.classList.add('hidden');
+  hideAlertBanner();
   let target = sessions.find(s => s.username === chatUsername);
   if (!target) {
     target = { username: chatUsername, display: chatUsername, is_group: chatUsername.endsWith('@chatroom') };
@@ -2495,6 +2529,72 @@ function bindExtraModals() {
     jumpToChatAndTs(btn.dataset.jumpChat, Number(btn.dataset.jumpTs) || 0).catch(() => {});
   });
 
+  // 实时提醒中心弹窗 & 页内浮卡
+  el('c-alerts-close')?.addEventListener('click', () => el('c-alerts-modal')?.classList.add('hidden'));
+  el('c-alerts-modal')?.addEventListener('click', (ev) => {
+    if (ev.target === el('c-alerts-modal')) el('c-alerts-modal').classList.add('hidden');
+  });
+  el('c-alerts-test-btn')?.addEventListener('click', triggerTestAlert);
+  el('c-alerts-wx-btn')?.addEventListener('click', activateWeChatWindow);
+  el('c-al-enabled')?.addEventListener('change', onAlertMasterToggle);
+  el('c-al-kw-on')?.addEventListener('change', () => {
+    el('c-al-kw-wrap')?.classList.toggle('hidden', !el('c-al-kw-on')?.checked);
+  });
+  el('c-al-scope')?.addEventListener('click', (ev) => {
+    const btn = ev.target.closest('[data-scope]');
+    if (!btn) return;
+    setAlertScope(btn.dataset.scope || 'all');
+  });
+  el('c-al-wl-q')?.addEventListener('input', () => renderAlertChatPicker('whitelist'));
+  el('c-al-ig-q')?.addEventListener('input', () => renderAlertChatPicker('ignore'));
+  el('c-al-wl-list')?.addEventListener('change', (ev) => {
+    const cb = ev.target.closest('input[data-al-chat]');
+    if (!cb) return;
+    if (cb.checked) alertsWhitelist.add(cb.dataset.alChat);
+    else alertsWhitelist.delete(cb.dataset.alChat);
+    updateAlertPickerCounts();
+  });
+  el('c-al-ig-list')?.addEventListener('change', (ev) => {
+    const cb = ev.target.closest('input[data-al-chat]');
+    if (!cb) return;
+    if (cb.checked) alertsIgnore.add(cb.dataset.alChat);
+    else alertsIgnore.delete(cb.dataset.alChat);
+    updateAlertPickerCounts();
+  });
+  el('c-al-save')?.addEventListener('click', () => saveAlertsFromForm(false));
+  el('c-al-tab-rules')?.addEventListener('click', () => switchAlertsTab('rules'));
+  el('c-al-tab-events')?.addEventListener('click', () => switchAlertsTab('events'));
+  el('c-al-events-refresh')?.addEventListener('click', () => loadAlertEvents());
+  el('c-al-events-clear')?.addEventListener('click', clearAlertEvents);
+  el('c-al-events-list')?.addEventListener('click', (ev) => {
+    const wxBtn = ev.target.closest('[data-al-wx]');
+    if (wxBtn) { activateWeChatWindow(); return; }
+    const jpBtn = ev.target.closest('[data-jump-chat]');
+    if (jpBtn) {
+      jumpToChatAndTs(jpBtn.dataset.jumpChat, Number(jpBtn.dataset.jumpTs) || 0).catch(() => {});
+    }
+  });
+  el('c-ab-close')?.addEventListener('click', hideAlertBanner);
+  el('c-ab-wx')?.addEventListener('click', () => {
+    activateWeChatWindow();
+    hideAlertBanner();
+  });
+  el('c-ab-jump')?.addEventListener('click', () => {
+    const ev = alertBannerEvent;
+    hideAlertBanner();
+    if (ev && ev.chat) {
+      jumpToChatAndTs(ev.chat, Number(ev.ts) || 0).catch(() => {});
+    }
+  });
+  el('c-alert-banner')?.addEventListener('mouseenter', () => {
+    if (alertBannerTimer) { clearTimeout(alertBannerTimer); alertBannerTimer = null; }
+  });
+  el('c-alert-banner')?.addEventListener('mouseleave', () => {
+    if (alertBannerEvent && !el('c-alert-banner')?.classList.contains('hidden')) {
+      alertBannerTimer = setTimeout(hideAlertBanner, 4500);
+    }
+  });
+
   // 快捷键 ⌘⇧F / Ctrl+Shift+F 打开全库全文搜索
   if (globalSearchKeyHandler) document.removeEventListener('keydown', globalSearchKeyHandler);
   globalSearchKeyHandler = (ev) => {
@@ -2506,11 +2606,344 @@ function bindExtraModals() {
   document.addEventListener('keydown', globalSearchKeyHandler);
 }
 
+/* ── 实时提醒中心（红包极速强提醒 + 免打扰群关键词哨兵） ── */
+
+function updateAlertIndicator(cfg, fastLive) {
+  if (gone()) return;
+  const on = !!(cfg && cfg.enabled);
+  const btn = el('c-alerts-btn');
+  if (btn) {
+    btn.classList.toggle('active', on);
+    btn.title = on
+      ? (cfg.fast_mode ? '实时提醒已开启（极速模式 ~1 秒送达）' : '实时提醒已开启（常规省电模式）')
+      : '红包极速提醒与免打扰群关键词哨兵（点击配置）';
+  }
+  const badge = el('c-alerts-badge');
+  if (badge) {
+    badge.classList.toggle('on', on);
+    if (!on) badge.textContent = '未开启';
+    else badge.textContent = (fastLive ?? cfg.fast_mode) ? '极速监听中 ~1s' : '常规监听中';
+  }
+  const master = document.querySelector('.c-al-master');
+  if (master) master.classList.toggle('on', on);
+}
+
+async function loadAlertsConfig(silent = false) {
+  const data = await fetchJSON('/api/alerts/config');
+  if (gone() || !data) return null;
+  alertsConfig = data.config || {};
+  if (typeof data.alert_rev === 'number' && liveLastAlertRev < 0) {
+    liveLastAlertRev = data.alert_rev;
+  }
+  updateAlertIndicator(alertsConfig, data.live_sync_fast_mode);
+  if (!silent) applyAlertsConfigToForm(alertsConfig);
+  return data;
+}
+
+function setAlertScope(scope) {
+  alertsScope = (scope === 'groups' || scope === 'whitelist') ? scope : 'all';
+  document.querySelectorAll('#c-al-scope [data-scope]').forEach((b) => {
+    b.classList.toggle('on', b.dataset.scope === alertsScope);
+  });
+  el('c-al-whitelist-box')?.classList.toggle('hidden', alertsScope !== 'whitelist');
+  if (alertsScope === 'whitelist') {
+    renderAlertChatPicker('whitelist');
+  }
+}
+
+function updateAlertPickerCounts() {
+  const wlCnt = el('c-al-wl-cnt');
+  if (wlCnt) wlCnt.textContent = `已选 ${alertsWhitelist.size} 个`;
+  const igCnt = el('c-al-ig-cnt');
+  if (igCnt) igCnt.textContent = `已屏蔽 ${alertsIgnore.size} 个`;
+}
+
+function renderAlertChatPicker(mode) {
+  const isWl = mode === 'whitelist';
+  const listEl = el(isWl ? 'c-al-wl-list' : 'c-al-ig-list');
+  const qEl = el(isWl ? 'c-al-wl-q' : 'c-al-ig-q');
+  if (!listEl) return;
+  const kw = (qEl ? qEl.value : '').trim().toLowerCase();
+  const chosen = isWl ? alertsWhitelist : alertsIgnore;
+  const pool = (sessions || []).filter((s) => {
+    if (!s || !s.username || s.is_official || s.is_folded) return false;
+    if (!kw) return true;
+    return (s.display || '').toLowerCase().includes(kw) || s.username.toLowerCase().includes(kw);
+  });
+  // 已勾选的与群聊优先排前面，方便快速选择免打扰群
+  const sorted = [...pool].sort((a, b) => {
+    const ca = chosen.has(a.username) ? 1 : 0;
+    const cb = chosen.has(b.username) ? 1 : 0;
+    if (ca !== cb) return cb - ca;
+    const ga = a.is_group ? 1 : 0;
+    const gb = b.is_group ? 1 : 0;
+    if (ga !== gb) return gb - ga;
+    return (b.last_time || 0) - (a.last_time || 0);
+  }).slice(0, 120);
+
+  if (!sorted.length) {
+    listEl.innerHTML = '<div class="c-empty">未找到匹配的群聊或联系人</div>';
+    return;
+  }
+  listEl.innerHTML = sorted.map((s) => {
+    const chk = chosen.has(s.username) ? 'checked' : '';
+    const prefix = s.is_group ? '👥 ' : '';
+    return `<label class="c-al-pick-item" title="${esc(s.display || s.username)}">` +
+      `<input type="checkbox" data-al-chat="${esc(s.username)}" ${chk}>` +
+      `<span>${prefix}${esc(s.display || s.username)}</span>` +
+      `</label>`;
+  }).join('');
+  updateAlertPickerCounts();
+}
+
+function applyAlertsConfigToForm(cfg) {
+  if (gone() || !cfg) return;
+  if (el('c-al-enabled')) el('c-al-enabled').checked = !!cfg.enabled;
+  if (el('c-al-rp')) el('c-al-rp').checked = cfg.red_packet_enabled !== false;
+  if (el('c-al-fast')) el('c-al-fast').checked = cfg.fast_mode !== false;
+  if (el('c-al-kw-on')) el('c-al-kw-on').checked = !!cfg.keyword_enabled;
+  if (el('c-al-keywords')) el('c-al-keywords').value = (cfg.keywords || []).join(', ');
+  el('c-al-kw-wrap')?.classList.toggle('hidden', !cfg.keyword_enabled);
+  if (el('c-al-sound')) el('c-al-sound').checked = cfg.sound_enabled !== false;
+  if (el('c-al-sysnotify')) el('c-al-sysnotify').checked = cfg.system_notify !== false;
+  if (el('c-al-ignore-self')) el('c-al-ignore-self').checked = cfg.ignore_self !== false;
+  if (el('c-al-auto-wx')) el('c-al-auto-wx').checked = !!cfg.auto_activate_wechat;
+  alertsWhitelist = new Set(cfg.whitelist_chats || []);
+  alertsIgnore = new Set(cfg.ignore_chats || []);
+  setAlertScope(cfg.scope || 'all');
+  renderAlertChatPicker('ignore');
+  updateAlertPickerCounts();
+}
+
+function collectAlertsFormPayload() {
+  const rawKw = el('c-al-keywords') ? el('c-al-keywords').value : '';
+  const keywords = rawKw.split(/[,，;\n]+/).map(s => s.trim()).filter(Boolean);
+  return {
+    enabled: !!el('c-al-enabled')?.checked,
+    red_packet_enabled: !!el('c-al-rp')?.checked,
+    fast_mode: !!el('c-al-fast')?.checked,
+    keyword_enabled: !!el('c-al-kw-on')?.checked,
+    keywords,
+    sound_enabled: !!el('c-al-sound')?.checked,
+    system_notify: !!el('c-al-sysnotify')?.checked,
+    ignore_self: !!el('c-al-ignore-self')?.checked,
+    auto_activate_wechat: !!el('c-al-auto-wx')?.checked,
+    scope: alertsScope,
+    whitelist_chats: [...alertsWhitelist],
+    ignore_chats: [...alertsIgnore],
+  };
+}
+
+async function saveAlertsFromForm(fromMasterToggle) {
+  const payload = collectAlertsFormPayload();
+  if (payload.enabled && !payload.red_packet_enabled && (!payload.keyword_enabled || !payload.keywords.length)) {
+    if (!fromMasterToggle) {
+      toast('请至少开启红包提醒，或填写至少一个关键词', true);
+      return;
+    }
+    payload.red_packet_enabled = true;
+    if (el('c-al-rp')) el('c-al-rp').checked = true;
+  }
+  const btn = el('c-al-save');
+  if (btn) btn.disabled = true;
+  try {
+    const r = await fetch('/api/alerts/config', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify(payload),
+    });
+    const data = await r.json().catch(() => null);
+    if (!r.ok || !data) throw new Error((data && data.error) || '保存失败');
+    alertsConfig = data.config || payload;
+    updateAlertIndicator(alertsConfig, data.live_sync_fast_mode);
+    // 顺手拉取一次实时同步状态，更新顶栏「极速 / 实时」胶囊
+    pollLiveSync(false).catch(() => {});
+    if (fromMasterToggle) {
+      toast(alertsConfig.enabled
+        ? (alertsConfig.fast_mode ? '已开启实时提醒（极速监听中）' : '已开启实时提醒')
+        : '已关闭实时提醒，同步节拍已恢复省电模式');
+    } else {
+      toast('提醒规则已保存并即时生效');
+    }
+  } catch (e) {
+    toast('保存提醒设置失败：' + (e.message || e), true);
+  } finally {
+    if (!gone() && btn) btn.disabled = false;
+  }
+}
+
+function onAlertMasterToggle() {
+  saveAlertsFromForm(true);
+}
+
+function switchAlertsTab(tab) {
+  alertsTab = tab === 'events' ? 'events' : 'rules';
+  el('c-al-tab-rules')?.classList.toggle('on', alertsTab === 'rules');
+  el('c-al-tab-events')?.classList.toggle('on', alertsTab === 'events');
+  el('c-al-tab-rules')?.setAttribute('aria-selected', alertsTab === 'rules' ? 'true' : 'false');
+  el('c-al-tab-events')?.setAttribute('aria-selected', alertsTab === 'events' ? 'true' : 'false');
+  el('c-al-pane-rules')?.classList.toggle('hidden', alertsTab !== 'rules');
+  el('c-al-pane-events')?.classList.toggle('hidden', alertsTab !== 'events');
+  if (alertsTab === 'events') {
+    loadAlertEvents();
+  }
+}
+
+async function openAlertsModal() {
+  if (!account) return;
+  el('c-alerts-modal')?.classList.remove('hidden');
+  switchAlertsTab('rules');
+  try {
+    await loadAlertsConfig(false);
+    await loadAlertEvents(true);
+  } catch (e) {
+    toast('加载提醒设置失败：' + (e.message || e), true);
+  }
+}
+
+async function loadAlertEvents(onlyCount = false) {
+  if (!account) return null;
+  const listEl = el('c-al-events-list');
+  if (!onlyCount && listEl) {
+    listEl.innerHTML = '<div class="c-loading">加载捕获记录…</div>';
+  }
+  try {
+    const data = await fetchJSON(`/api/alerts/events?account=${encodeURIComponent(account)}&limit=80`);
+    if (gone() || !data) return null;
+    const rpCnt = Number(data.today_red_packets || 0);
+    const kwCnt = Number(data.today_keywords || 0);
+    const totalToday = rpCnt + kwCnt;
+    const pill = el('c-al-today-pill');
+    if (pill) {
+      pill.textContent = String(totalToday);
+      pill.classList.toggle('hidden', totalToday <= 0);
+    }
+    const sumEl = el('c-al-events-summary');
+    if (sumEl) {
+      sumEl.textContent = `今日捕获：红包 ${rpCnt} 个 · 关键词 ${kwCnt} 条`;
+    }
+    if (onlyCount || !listEl) return data;
+    const items = data.items || [];
+    if (!items.length) {
+      listEl.innerHTML = '<div class="c-empty">暂无提醒记录，开启提醒后新捕获的红包与关键词会实时出现在这里</div>';
+      return data;
+    }
+    listEl.innerHTML = items.map((ev) => {
+      const isRp = ev.kind === 'red_packet';
+      const cls = isRp ? 'rp' : 'kw';
+      const tag = isRp ? '🧧 红包' : `🔑 ${ev.matched_keyword || '关键词'}`;
+      return `<div class="c-al-ev-item ${cls}">` +
+        `<div class="c-al-ev-main">` +
+        `<div class="c-al-ev-head">` +
+        `<span class="c-al-tag ${cls}">${esc(tag)}</span>` +
+        `<span class="c-al-ev-chat">${esc(ev.chat_display || ev.chat)}</span>` +
+        `<span class="c-al-ev-tm">${esc(fmtTs(ev.ts || ev.captured_at))}</span>` +
+        `</div>` +
+        `<div class="c-al-ev-text">${esc(ev.body || ev.title)}</div>` +
+        `</div>` +
+        `<div class="c-al-ev-ops">` +
+        `<button class="c-action" type="button" data-al-wx="1">切微信</button>` +
+        `<button class="c-action" type="button" data-jump-chat="${esc(ev.chat)}" data-jump-ts="${ev.ts || 0}">看原文</button>` +
+        `</div>` +
+        `</div>`;
+    }).join('');
+    return data;
+  } catch (e) {
+    if (!onlyCount && listEl && !gone()) {
+      listEl.innerHTML = `<div class="c-empty">加载失败：${esc(e.message)}</div>`;
+    }
+    return null;
+  }
+}
+
+async function clearAlertEvents() {
+  if (!account) return;
+  try {
+    const r = await fetch(`/api/alerts/events?account=${encodeURIComponent(account)}`, { method: 'DELETE' });
+    const data = await r.json().catch(() => ({}));
+    if (!r.ok) throw new Error(data.error || '清空失败');
+    toast(`已清空 ${data.deleted || 0} 条提醒记录`);
+    await loadAlertEvents();
+  } catch (e) {
+    toast('清空记录失败：' + (e.message || e), true);
+  }
+}
+
+async function triggerTestAlert() {
+  const btn = el('c-alerts-test-btn');
+  if (btn) btn.disabled = true;
+  try {
+    const r = await fetch('/api/alerts/test', { method: 'POST' });
+    const data = await r.json().catch(() => ({}));
+    if (!r.ok) throw new Error(data.error || '发送失败');
+    toast(data.message || '已发送测试红包通知');
+    showAlertBanner({
+      kind: 'red_packet',
+      title: '红包提醒 · 测试群聊',
+      body: '群友发了一个红包：恭喜发财，大吉大利（测试提醒）',
+      chat: currentChat ? currentChat.username : '',
+      ts: 0,
+    });
+  } catch (e) {
+    toast('测试提醒失败：' + (e.message || e), true);
+  } finally {
+    if (!gone() && btn) btn.disabled = false;
+  }
+}
+
+async function activateWeChatWindow() {
+  try {
+    const r = await fetch('/api/alerts/activate-wechat', { method: 'POST' });
+    const data = await r.json().catch(() => ({}));
+    if (!r.ok || !data.ok) {
+      toast((data && (data.message || data.error)) || '未能切到微信窗口', true);
+      return;
+    }
+    toast(data.message || '已将微信切到前台');
+  } catch (e) {
+    toast('切回微信失败：' + (e.message || e), true);
+  }
+}
+
+function showAlertBanner(ev) {
+  if (gone() || !ev) return;
+  const box = el('c-alert-banner');
+  if (!box) return;
+  alertBannerEvent = ev;
+  const isRp = ev.kind === 'red_packet';
+  box.classList.remove('hidden', 'rp', 'kw');
+  box.classList.add(isRp ? 'rp' : 'kw');
+  if (el('c-ab-ico')) el('c-ab-ico').textContent = isRp ? '🧧' : '🔑';
+  if (el('c-ab-title')) el('c-ab-title').textContent = ev.title || (isRp ? '红包提醒' : '关键词提醒');
+  if (el('c-ab-body')) el('c-ab-body').textContent = ev.body || '';
+  const jp = el('c-ab-jump');
+  if (jp) jp.classList.toggle('hidden', !ev.chat);
+  if (alertBannerTimer) clearTimeout(alertBannerTimer);
+  alertBannerTimer = setTimeout(hideAlertBanner, 9000);
+}
+
+function hideAlertBanner() {
+  if (alertBannerTimer) { clearTimeout(alertBannerTimer); alertBannerTimer = null; }
+  alertBannerEvent = null;
+  el('c-alert-banner')?.classList.add('hidden');
+}
+
+async function onNewAlertCaptured() {
+  if (gone() || !account) return;
+  try {
+    const modalOpen = !el('c-alerts-modal')?.classList.contains('hidden');
+    const data = await loadAlertEvents(!(modalOpen && alertsTab === 'events'));
+    if (gone() || !data || !data.items || !data.items.length) return;
+    showAlertBanner(data.items[0]);
+  } catch (e) { /* 静默忽略 */ }
+}
+
 export function destroy() {
   closeChatLightbox();
   stopLiveSync();
   stopBottomFollow();
   closeMenu();
+  hideAlertBanner();
   if (globalSearchKeyHandler) {
     document.removeEventListener('keydown', globalSearchKeyHandler);
     globalSearchKeyHandler = null;

@@ -6,19 +6,23 @@
 
 [![License](https://img.shields.io/badge/license-AGPL--3.0-blue.svg)](./LICENSE)
 [![Python](https://img.shields.io/badge/python-3.10%2B-3776AB.svg)](https://www.python.org/)
-[![Version](https://img.shields.io/badge/version-5.8.0-success.svg)](./version.json)
+[![Version](https://img.shields.io/badge/version-5.9.0-success.svg)](./version.json)
 [![Platform](https://img.shields.io/badge/platform-Windows%20%7C%20macOS%20%7C%20Linux-lightgrey.svg)](#平台支持)
 [![Docs](https://img.shields.io/badge/docs-siwx--docs.vercel.app-175fe0.svg)](https://siwx-docs.vercel.app)
 
-[增强亮点](#增强版亮点-v580) · [快速开始](#快速开始) · [在线文档](https://siwx-docs.vercel.app) · [核心功能](#核心功能) · [朋友圈](#朋友圈) · [MCP 接入](#让-ai-读取你的聊天记录mcp) · [免责声明](#免责声明--法律声明)
+[增强亮点](#增强版亮点-v590) · [快速开始](#快速开始) · [在线文档](https://siwx-docs.vercel.app) · [核心功能](#核心功能) · [朋友圈](#朋友圈) · [MCP 接入](#让-ai-读取你的聊天记录mcp) · [免责声明](#免责声明--法律声明)
 
 </div>
 
 > **上游致谢与开源协议说明**：本仓库基于优秀开源项目 **[ImUpXuu/SIWX](https://github.com/ImUpXuu/SIWX)** 二次开发，沿用 **[AGPL-3.0](./LICENSE)** 开源协议，保留全部原作者版权与免责声明。
 
-## 增强版亮点（v5.8.0）
+## 增强版亮点（v5.9.0）
 
 在上游完整能力的基础上，本版本新增以下本地原生体验与深度功能（全部 100% 本地只读，不上传任何隐私数据）：
+
+- **🔔 实时提醒中心（红包极速强提醒 + 免打扰群关键词哨兵）** — 内置在聊天页左侧快捷工具条（默认关闭、一键启用），开启时自动联动 `live_sync` 切换至极速探测模式（约 1 秒内捕获免打扰群新红包与关键词），自动排除转账且严防历史旧消息轰炸；支持 macOS 通知中心 + 双响清脆音效 / Windows 无黑框原生 Toast 通知、页内浮卡、白名单与屏蔽名单，以及一键将微信窗口切到前台（纯本地只读监测，绝不注入微信、绝不自动拆包，零封号风险）。
+
+- **⚡ Agent 接入中心（Reader Skill 一键安装 + 16 个 MCP 工具）** — 升级原 MCP 页面为 **Reader Skill + MCP 双模式接入中心**：内置本机只读 `SKILL.md` 生成器，支持自动检测并一键安装到 `Claude Code` / `Codex` / `OpenClaw` / `Antigravity`（或复制通用安装指令与测试问题）；同步为 MCP 服务器新增 **群成员查询**、**全库跨会话搜索（含语音转写）** 与 **AI 群聊日报列表/读取/生成** 5 个新工具（共计 16 个内置工具）。
 
 - **双端无黑框原生独立桌面窗口（Windows + macOS）** — Windows 打包产物升级为无黑框 GUI 子系统并内嵌高清应用图标，双击直接居中打开无地址栏、无标签页的独立原生窗口，关闭窗口即优雅退出服务（终端传参 `--help` / `auto` / `mcp` / `serve --browser` 依然完整可用）；macOS 同步提供 Apple Silicon 原生桌面壳。
 

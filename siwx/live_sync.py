@@ -29,6 +29,9 @@ DEFAULT_POLL_SECONDS = 2.5
 IDLE_POLL_SECONDS = 10.0
 ERROR_POLL_SECONDS = 15.0
 DEFAULT_DEBOUNCE_SECONDS = 1.5
+# 极速监听模式（开启红包/关键词实时提醒时自动启用，关闭后自动恢复省电节拍）
+FAST_POLL_SECONDS = 0.5
+FAST_DEBOUNCE_SECONDS = 0.3
 _POKE_MIN_INTERVAL = 0.8  # 防止前端短时间连续 focus 触发重复探测
 
 _state_lock = threading.Lock()
@@ -53,6 +56,8 @@ _state = {
     "wechat_running": False,
     "poll_seconds": DEFAULT_POLL_SECONDS,
     "debounce_seconds": DEFAULT_DEBOUNCE_SECONDS,
+    "fast_mode": False,
+    "alert_rev": 0,
 }
 
 # 每个账号上一次已同步完成的文件快照：{wxid: {rel: (db_sz, db_mt, wal_sz, wal_mt)}}
@@ -235,7 +240,26 @@ def get_status() -> dict:
             "wechat_running": bool(_state["wechat_running"]),
             "poll_seconds": float(_state["poll_seconds"]),
             "debounce_seconds": float(_state["debounce_seconds"]),
+            "fast_mode": bool(_state["fast_mode"]),
+            "alert_rev": int(_state["alert_rev"]),
         }
+
+
+def set_fast_mode(enabled: bool) -> dict:
+    """开启或关闭极速监听模式（仅运行时生效，不覆盖用户常规省电配置）。"""
+    flag = bool(enabled)
+    with _state_lock:
+        _state["fast_mode"] = flag
+    if flag:
+        _wake_event.set()
+    return get_status()
+
+
+def bump_alert_rev() -> int:
+    """提醒引擎捕获到新事件时递增序号，供前端复用状态轮询即时弹出页内卡片。"""
+    with _state_lock:
+        _state["alert_rev"] += 1
+        return int(_state["alert_rev"])
 
 
 def set_enabled(enabled: bool) -> dict:
@@ -301,7 +325,7 @@ def check_once(debounce: bool = True, force_initial: bool = False) -> dict:
     """
     with _state_lock:
         enabled = bool(_state["enabled"])
-        debounce_sec = float(_state["debounce_seconds"])
+        debounce_sec = FAST_DEBOUNCE_SECONDS if _state["fast_mode"] else float(_state["debounce_seconds"])
     if not enabled:
         return get_status()
 
@@ -472,11 +496,22 @@ def check_once(debounce: bool = True, force_initial: bool = False) -> dict:
                         watch_history.on_sync_updated(wxid, ok_rels)
                     except Exception:
                         pass
+                    # 实时提醒中心：定向扫描本次刚更新分片中的新红包与关键词命中
+                    try:
+                        from siwx import live_alerts
+                        live_alerts.on_sync_updated(wxid, ok_rels, is_initial=is_first)
+                    except Exception:
+                        pass
                 elif is_first:
                     # 首次启动即便全部命中缓存，也静默建立一次防撤回近期指纹与联系人基线
                     try:
                         from siwx import watch_history
                         watch_history.on_sync_updated(wxid, ["message/init.db", "contact/contact.db"])
+                    except Exception:
+                        pass
+                    try:
+                        from siwx import live_alerts
+                        live_alerts.init_account_watermark(wxid)
                     except Exception:
                         pass
         finally:
@@ -555,7 +590,7 @@ def _loop() -> None:
     while True:
         with _state_lock:
             enabled = bool(_state["enabled"])
-            poll_sec = float(_state["poll_seconds"])
+            poll_sec = FAST_POLL_SECONDS if _state["fast_mode"] else float(_state["poll_seconds"])
             perm_err = bool(_state["permission_denied"])
             wx_on = bool(_state["wechat_running"])
 
@@ -589,10 +624,18 @@ def start(
         _on_updated_cb = on_updated
 
     cfg = load_config()
+    fast_init = False
+    try:
+        from siwx import live_alerts
+        acfg = live_alerts.load_config()
+        fast_init = bool(acfg.get("enabled") and acfg.get("fast_mode", True))
+    except Exception:
+        pass
     with _state_lock:
         _state["enabled"] = bool(cfg["enabled"])
         _state["poll_seconds"] = float(cfg["poll_seconds"])
         _state["debounce_seconds"] = float(cfg["debounce_seconds"])
+        _state["fast_mode"] = fast_init
         if _started:
             return
         _started = True
@@ -622,6 +665,8 @@ def _reset_for_tests() -> None:
             "wechat_running": False,
             "poll_seconds": DEFAULT_POLL_SECONDS,
             "debounce_seconds": DEFAULT_DEBOUNCE_SECONDS,
+            "fast_mode": False,
+            "alert_rev": 0,
         })
     _snapshots.clear()
     _initial_synced.clear()
