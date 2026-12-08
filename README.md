@@ -6,19 +6,21 @@
 
 [![License](https://img.shields.io/badge/license-AGPL--3.0-blue.svg)](./LICENSE)
 [![Python](https://img.shields.io/badge/python-3.10%2B-3776AB.svg)](https://www.python.org/)
-[![Version](https://img.shields.io/badge/version-5.6.0-success.svg)](./version.json)
+[![Version](https://img.shields.io/badge/version-5.7.0-success.svg)](./version.json)
 [![Platform](https://img.shields.io/badge/platform-Windows%20%7C%20macOS%20%7C%20Linux-lightgrey.svg)](#平台支持)
 [![Docs](https://img.shields.io/badge/docs-siwx--docs.vercel.app-175fe0.svg)](https://siwx-docs.vercel.app)
 
-[增强亮点](#增强版亮点-v560) · [快速开始](#快速开始) · [在线文档](https://siwx-docs.vercel.app) · [核心功能](#核心功能) · [朋友圈](#朋友圈) · [MCP 接入](#让-ai-读取你的聊天记录mcp) · [免责声明](#免责声明--法律声明)
+[增强亮点](#增强版亮点-v570) · [快速开始](#快速开始) · [在线文档](https://siwx-docs.vercel.app) · [核心功能](#核心功能) · [朋友圈](#朋友圈) · [MCP 接入](#让-ai-读取你的聊天记录mcp) · [免责声明](#免责声明--法律声明)
 
 </div>
 
 > **上游致谢与开源协议说明**：本仓库基于优秀开源项目 **[ImUpXuu/SIWX](https://github.com/ImUpXuu/SIWX)** 二次开发，沿用 **[AGPL-3.0](./LICENSE)** 开源协议，保留全部原作者版权与免责声明。
 
-## 增强版亮点（v5.6.0）
+## 增强版亮点（v5.7.0）
 
 在上游完整能力的基础上，本版本新增以下本地原生体验与深度功能（全部 100% 本地只读，不上传任何隐私数据）：
+
+- **AI 群聊日报 & 定时自动归档** — 独立三栏群聊日报工作台 + 聊天页群聊顶栏快捷入口，实时统计文本/图片/表情包/视频/语音（融合本地离线转写）/分享引用/系统消息 7 类条数，复用本机 CLI（Claude Code / Codex / Antigravity / OpenCode / Ollama）或自定义 API 提炼 6 大结构化板块；内置 **极简刊物 / 微信精选 / 晨报纸刊 / 静夜深色 / 宽屏总览** 5 套去 AI 味中文出版级版式，支持 **2x 高清 PNG 长图一键直拷剪贴板**、离线 HTML、Markdown 导出及每日定时静默归档。
 
 - **零门槛引导接入（Windows 一键直出 / macOS 免关 SIP 取密 / 免密钥导入）** — 新增 **macOS 免关 SIP 临时副本一键取密助手**（不改动原版 `/Applications/WeChat.app`、无需重启关 SIP，扫码登录一次即自动抓密入库并自动销毁临时副本）；同时支持**拖拽密钥文件**（`all_keys.json` / `key_info.json` / `keystore.bin` 等）以及**直接选择已解密明文数据库文件夹一键免密钥导入**（配原生系统文件夹选择器）。
 

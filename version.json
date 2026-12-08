@@ -1,12 +1,12 @@
 {
-  "version": "5.6.0",
-  "date": "2026-12-07 12:11:31",
-  "notes": "- **macOS 免关 SIP 一键取密助手**：在首启引导与设置页新增专用入口。自动克隆临时微信副本并附加本地调试签名（绝不改动原版 `/Applications/WeChat.app`，无需进入恢复模式关闭 SIP），用户仅需扫码登录一次即可自动捕获 32 位密钥、逐库 HMAC 验真入库并自动销毁临时副本、启动并行解密。\n- **已解密明文数据库一键直导（免密钥）**：在首启引导与设置页新增「直接导入已解密数据库」，自动扫描区分明文 SQLite 与加密库，按表结构智能归类消息分片、联系人、会话、朋友圈、收藏等库并只读复制到本应用，无需打开微信、无需破解密钥。\n- **密钥文件拖拽上传与第三方格式扩展**：支持直接拖拽或点击选择 `all_keys.json` / `key_info.json` / `keystore.bin` / `.txt` 等密钥文件，新增兼容 `db_key`、`passphrase`、`aes_key` 与空格分隔 64 位十六进制格式。\n- **原生系统文件夹选择器**：在手动指定目录与已解密导入处新增「选择文件夹」按钮，告别手敲长路径。\n\n- 新增全覆盖跨平台回归测试，覆盖环境体检、异常必删临时副本保障、明文库自动归类与 HTTP 接口。",
+  "version": "5.7.0",
+  "date": "2026-12-08 13:20:00",
+  "notes": "- **AI 群聊日报三栏工作台**：新增独立一级导航「群聊日报」与聊天页群聊顶栏绿色快捷按钮「✨ 生成 AI 日报」，支持今日 / 昨日 / 近 7 天 / 自定义日期范围，实时统计文本、图片、表情包、视频、语音（自动融合本地离线转写文本）、分享/引用、系统消息 7 类条数，自由开关 6 大结构化板块并复用本机 CLI（Claude Code / Codex / Antigravity / OpenCode / Ollama）或自定义 API 生成。\n- **5 套去 AI 味中文出版级版式 & 2x 高清长图直拷剪贴板**：内置「极简刊物」「微信精选」「晨报纸刊」「静夜深色」「宽屏总览」五套克制耐看版式；支持后端 Retina 2x 无损 PNG 长图保存与一键「复制长图」直写系统剪贴板（切回微信直接 ⌘V 粘贴发群），并支持导出独立离线 HTML 与复制 Markdown。\n- **定时自动日报 & 历史归档**：支持勾选最多 20 个关注群聊，按每日设定时间与最低消息门槛后台静默生成并本地归档（全程纯本地只读，绝不自动操控微信发送消息）。\n- **朋友圈链接/音乐卡片封面修复**：修复外链与音乐分享卡片错误展示为「图片加载失败」占位框的问题，改为合并展示卡片左侧 60×60 封面缩略图并支持缩略图签名回退拉取。",
   "assets": {
-    "windows": "https://github.com/245678000000/stories-in-wx/releases/download/v5.6.0/stories-in-wx-v5.6.0-windows-x64.exe",
-    "macos_dmg": "https://github.com/245678000000/stories-in-wx/releases/download/v5.6.0/stories-in-wx-v5.6.0-macos.dmg"
+    "windows": "https://github.com/245678000000/stories-in-wx/releases/download/v5.7.0/stories-in-wx-v5.7.0-windows-x64.exe",
+    "macos_dmg": "https://github.com/245678000000/stories-in-wx/releases/download/v5.7.0/stories-in-wx-v5.7.0-macos.dmg"
   },
-  "sha256": "https://github.com/245678000000/stories-in-wx/releases/download/v5.6.0/SHA256SUMS.txt",
+  "sha256": "https://github.com/245678000000/stories-in-wx/releases/download/v5.7.0/SHA256SUMS.txt",
   "update_scripts": {
     "windows": "https://raw.gh.1s.fan/245678000000/stories-in-wx/main/scripts/update_win.bat",
     "macos": "https://raw.gh.1s.fan/245678000000/stories-in-wx/main/scripts/update_mac.sh"
