@@ -144,12 +144,15 @@ def safe_url(url: str) -> str:
 # ── URL 构造 ────────────────────────────────────────────────────────
 
 def build_media_url(url: str, token: str | None = None,
-                    is_video: bool | None = None) -> str:
+                    is_video: bool | None = None,
+                    upgrade_quality: bool = True) -> str:
     """按微信 CDN 的规则重构媒体 URL。
 
-    :param url:      XML 里的 ``<url>`` 文本
-    :param token:    XML 里 ``<url token="...">`` 属性值（**必须**，否则 400）
-    :param is_video: None 时自动判断
+    :param url:             XML 里的 ``<url>`` 文本
+    :param token:           XML 里 ``<url token="...">`` 属性值（**必须**，否则 400）
+    :param is_video:        None 时自动判断
+    :param upgrade_quality: 图片是否将 /150|/200|/480 升格为 /0 原图；
+                            拉取 thumb_url 时必须传 False 以免破坏 thumb_token 签名。
     """
     if not url:
         return url
@@ -158,7 +161,7 @@ def build_media_url(url: str, token: str | None = None,
 
     fixed = url.replace("http://", "https://", 1)
 
-    if not is_video:
+    if not is_video and upgrade_quality:
         # 图片：把缩略图档位换回原图
         path, sep, query = fixed.partition("?")
         path = _QUALITY_RE.sub("/0", path)
@@ -495,12 +498,17 @@ def fetch_media(url: str, key: str | int | None = None,
                 timeout: float = 15.0,
                 cache_dir=None,
                 hosts: int = 3,
-                tid=None, idx=None) -> dict:
-    """下载并按需解密一个朋友圈媒体资源（可选磁盘缓存 + 域名回退）。
+                tid=None, idx=None,
+                thumb_url: str | None = None,
+                thumb_token: str | None = None) -> dict:
+    """下载并按需解密一个朋友圈媒体资源（可选磁盘缓存 + 域名回退 + 缩略图回退）。
 
-    :param cache_dir: 媒体缓存目录；命中缓存时不再访问网络
-    :param hosts:     最多尝试几个域名（微信 CDN 域名可能部分失效）
-    :param tid/idx:   归属动态与媒体序号（仅用于日志定位，可选）
+    :param cache_dir:   媒体缓存目录；命中缓存时不再访问网络
+    :param hosts:       最多尝试几个域名（微信 CDN 域名可能部分失效）
+    :param tid/idx:     归属动态与媒体序号（仅用于日志定位，可选）
+    :param thumb_url:   可选缩略图 URL（例如公众号外链封面主 URL 返回 400 时，
+                        自动保留原始 /150 档位并携带 thumb_token 回退拉取解密）
+    :param thumb_token: 缩略图专用 token
     :return: ``{ok, data, ext, mime, error, status, encrypted, cached,
               reason, hosts_tried, got_bytes}``
 
@@ -537,6 +545,13 @@ def fetch_media(url: str, key: str | int | None = None,
     has_key = bool(key) and str(key).strip().isdigit() and str(key).strip() != "0"
 
     candidates = _host_candidates(build_media_url(url, token))[: max(1, hosts)]
+    # 公众号文章封面等外链主 URL 常为 mmbiz.qpic.cn（可能 400/过期），
+    # 其加密缩略图在 shmmsns.qpic.cn/.../150 + thumb_token；保留原档位作为回退候选。
+    if thumb_url and is_wechat_cdn(thumb_url):
+        t_built = build_media_url(thumb_url, thumb_token, is_video=False, upgrade_quality=False)
+        for tc in _host_candidates(t_built)[:2]:
+            if tc not in candidates:
+                candidates.append(tc)
     first_http_err = None      # 第一次 HTTP 错误：比最后一个域名的错误更可信
     undecodable = None         # 下载成功但认不出内容（最可能的真实原因）
     for target in candidates:

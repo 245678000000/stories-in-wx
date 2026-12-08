@@ -493,6 +493,11 @@ def media():
     url = request.args.get("url", "")
     key = request.args.get("key")
     token = request.args.get("token")
+    thumb = request.args.get("thumb", "")
+    thumb_token = request.args.get("thumb_token")
+    if thumb and not sns_cdn.is_wechat_cdn(thumb):
+        thumb = ""
+        thumb_token = None
     if not url:
         return jsonify({"error": "缺少 url"}), 400
     if not sns_cdn.is_wechat_cdn(url):
@@ -517,7 +522,10 @@ def media():
             resp.headers["X-SIWX-SNS-Cached"] = "1"
             resp.headers["Cache-Control"] = "private, max-age=86400"
             return resp
-    result = sns_cdn.fetch_media(url, key=key, token=token, cache_dir=cache)
+    result = sns_cdn.fetch_media(
+        url, key=key, token=token, cache_dir=cache,
+        thumb_url=thumb or None, thumb_token=thumb_token,
+    )
     if not result["ok"]:
         # 失败原因由 sns_cdn 落 logs/siwx.log（含 reason / 试了几个域名 / HTTP 码）
         return jsonify({"error": result["error"], "status": result["status"],

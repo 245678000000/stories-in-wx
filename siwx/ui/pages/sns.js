@@ -248,7 +248,16 @@ function avaUrl(username) {
   return `/api/chat/avatar?account=${encodeURIComponent(store.account)}&username=${encodeURIComponent(username)}`;
 }
 function mediaUrl(m) {
-  const q = new URLSearchParams({ account: store.account, url: m.url || '', key: m.key || '', token: m.token || '' });
+  const q = new URLSearchParams({
+    account: store.account,
+    url: m.url || '',
+    key: m.key || '',
+    token: m.token || '',
+  });
+  if (m.thumb_url && isCdnMedia(m.thumb_url)) {
+    q.set('thumb', m.thumb_url);
+    if (m.thumb_token) q.set('thumb_token', m.thumb_token);
+  }
   return `/api/sns/media?${q}`;
 }
 function proxyUrl(url) {
@@ -411,7 +420,25 @@ const SnsPost = {
     uname() { return this.post.user_name || this.post.username || ''; },
     display() { return nameOf(this.uname); },
     tid() { return String(this.post.tid); },
-    items() { return (this.post.medias || []).filter(m => m.url && isCdnMedia(m.url)); },
+    allCdnMedias() { return (this.post.medias || []).filter(m => m.url && isCdnMedia(m.url)); },
+    /** 外链 / 音乐卡片：微信会把卡片左侧小封面放进 mediaList[0]，
+     *  应合并进卡片左侧缩略图展示，而不再在卡片下方当成独立朋友圈照片渲染。 */
+    cardCoverMedia() {
+      const c = this.card;
+      if (!c || (c.kind !== 'link' && c.kind !== 'music')) return null;
+      const first = this.allCdnMedias[0];
+      if (!first || first.type === 6) return null;
+      return first;
+    },
+    cardThumbUrl() {
+      if (this.cardCoverMedia) return mediaUrl(this.cardCoverMedia);
+      const raw = ((this.card || {}).cover || '').trim();
+      return raw && isCdnMedia(raw) ? proxyUrl(raw) : '';
+    },
+    items() {
+      if (this.cardCoverMedia) return this.allCdnMedias.slice(1);
+      return this.allCdnMedias;
+    },
     gridCls() { return mediaCols(this.items.length); },
     likes() { return this.post.likes || []; },
     comments() { return this.post.comments || []; },
@@ -514,6 +541,8 @@ const SnsPost = {
         <template v-if="card">
           <a v-if="card.kind === 'music'" class="sns-card sns-card--music"
              :href="safeUrl(card.url)" target="_blank" rel="noreferrer">
+            <img v-if="cardThumbUrl" class="sns-card-cover" loading="lazy" :src="cardThumbUrl"
+                 alt="音乐封面" @error="$event.target.remove()">
             <div class="sns-card-body"><div class="sns-card-tag">音乐</div>
               <div class="sns-card-title">{{ (card.music && card.music.album) || card.title || '音乐' }}</div>
               <div class="sns-card-sub">{{ ((card.music && card.music.singer) || card.description || '') + (card.music && card.music.duration_ms ? ' · ' + fmtDur(card.music.duration_ms / 1000) : '') }}</div></div>
@@ -545,6 +574,8 @@ const SnsPost = {
           </div>
           <a v-else class="sns-card sns-card--link"
              :href="safeUrl(card.url)" target="_blank" rel="noreferrer">
+            <img v-if="cardThumbUrl" class="sns-card-cover" loading="lazy" :src="cardThumbUrl"
+                 alt="链接封面" @error="$event.target.remove()">
             <div class="sns-card-body"><div class="sns-card-tag">链接</div>
               <div class="sns-card-title">{{ card.title || card.url || '' }}</div>
               <div class="sns-card-sub">{{ card.source || '' }}</div>
