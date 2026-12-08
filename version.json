@@ -1,12 +1,12 @@
 {
-  "version": "5.7.0",
-  "date": "2026-12-08 05:31:40",
-  "notes": "v5.7.0: AI 群聊日报、五套去 AI 味中文出版级版式、2x 高清长图直拷剪贴板与定时自动归档",
+  "version": "5.8.0",
+  "date": "2026-12-08 13:40:00",
+  "notes": "- **Windows 无黑框原生独立桌面窗口版**：Windows 打包产物正式升级为 GUI 子系统（`console=False`）并内嵌多分辨率应用图标；双击 exe 不再弹出黑色终端窗口、不再跳转日常浏览器，直接居中打开无地址栏、无标签页的独立原生桌面窗口，支持单实例复用与关闭窗口自动优雅退出后端，同时通过 Win32 `AttachConsole` 保留 `--help` / `auto` / `mcp` / `doctor` 等完整命令行能力。\n- **AI 群聊日报三栏工作台 & 五套去 AI 味出版级版式**：支持今日 / 昨日 / 近 7 天 / 自定义日期范围、7 类消息实时条数统计、本机 CLI / API 零重复配置、2x 高清 PNG 长图一键直拷系统剪贴板与每日定时静默归档。",
   "assets": {
-    "windows": "https://github.com/245678000000/stories-in-wx/releases/download/v5.7.0/stories-in-wx-v5.7.0-windows-x64.exe",
-    "macos_dmg": "https://github.com/245678000000/stories-in-wx/releases/download/v5.7.0/stories-in-wx-v5.7.0-macos.dmg"
+    "windows": "https://github.com/245678000000/stories-in-wx/releases/download/v5.8.0/stories-in-wx-v5.8.0-windows-x64.exe",
+    "macos_dmg": "https://github.com/245678000000/stories-in-wx/releases/download/v5.8.0/stories-in-wx-v5.8.0-macos.dmg"
   },
-  "sha256": "https://github.com/245678000000/stories-in-wx/releases/download/v5.7.0/SHA256SUMS.txt",
+  "sha256": "https://github.com/245678000000/stories-in-wx/releases/download/v5.8.0/SHA256SUMS.txt",
   "update_scripts": {
     "windows": "https://raw.gh.1s.fan/245678000000/stories-in-wx/main/scripts/update_win.bat",
     "macos": "https://raw.gh.1s.fan/245678000000/stories-in-wx/main/scripts/update_mac.sh"
