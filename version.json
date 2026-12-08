@@ -1,7 +1,7 @@
 {
   "version": "5.9.0",
-  "date": "2026-12-08 14:35:00",
-  "notes": "v5.9.0: 新增「🔔 实时提醒中心」（免打扰群红包极速提醒 + 关键词哨兵）与「⚡ Agent 接入中心」（Reader Skill 一键安装 Claude Code/Codex/OpenClaw/Antigravity + MCP 补全群成员/全库搜索/群聊日报共 16 个工具）",
+  "date": "2026-12-08 06:42:10",
+  "notes": "v5.9.0: 实时提醒中心 + Agent Reader Skill 一键接入 + 16 个 MCP 工具",
   "assets": {
     "windows": "https://github.com/245678000000/stories-in-wx/releases/download/v5.9.0/stories-in-wx-v5.9.0-windows-x64.exe",
     "macos_dmg": "https://github.com/245678000000/stories-in-wx/releases/download/v5.9.0/stories-in-wx-v5.9.0-macos.dmg"
