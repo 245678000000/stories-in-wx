@@ -1,7 +1,7 @@
 {
   "version": "5.10.0",
-  "date": "2026-12-08 14:52:00",
-  "notes": "v5.10.0: 新增启动与定时自动检查更新（后台静默调度、侧边栏新版本胶囊与全局无打扰提醒浮卡、可配置频率与忽略版本、修正官方更新源）",
+  "date": "2026-12-08 06:58:50",
+  "notes": "v5.10.0: 启动与定时自动检查更新 + 侧边栏与全局无打扰提醒浮卡 + 修正官方更新源",
   "assets": {
     "windows": "https://github.com/245678000000/stories-in-wx/releases/download/v5.10.0/stories-in-wx-v5.10.0-windows-x64.exe",
     "macos_dmg": "https://github.com/245678000000/stories-in-wx/releases/download/v5.10.0/stories-in-wx-v5.10.0-macos.dmg"
