@@ -1,0 +1,275 @@
+<div class="dr-page" id="dr-page">
+  <!-- 顶部子标签与定时自动化引导条 -->
+  <header class="dr-topbar">
+    <nav class="dr-tabs" id="dr-tabs" role="tablist" aria-label="群聊日报视图">
+      <button type="button" class="dr-tab active" data-tab="studio" role="tab" aria-selected="true">今日日报</button>
+      <button type="button" class="dr-tab" data-tab="schedule" role="tab" aria-selected="false">定时自动化</button>
+      <button type="button" class="dr-tab" data-tab="archive" role="tab" aria-selected="false">历史归档 <span class="dr-tab-badge" id="dr-archive-badge">0</span></button>
+    </nav>
+    <div class="dr-banner" id="dr-sched-banner">
+      <span class="dr-banner-dot" id="dr-sched-dot"></span>
+      <span class="dr-banner-text" id="dr-sched-hint">需要「定时日报」？可按每日固定时间自动总结重点群聊并本地归档。</span>
+      <button type="button" class="dr-banner-link" id="dr-go-sched">去自动化配置 →</button>
+    </div>
+  </header>
+
+  <!-- 视图一：三栏日报工作台 -->
+  <div class="dr-studio" id="dr-panel-studio">
+    <!-- 左栏：日报来源（群聊列表） -->
+    <aside class="dr-col-left">
+      <div class="dr-panel-head">
+        <div>
+          <h3>日报来源</h3>
+          <p class="dr-sub">选择需要生成日报的群聊</p>
+        </div>
+        <span class="dr-count-pill" id="dr-group-total">0 个群聊</span>
+      </div>
+      <div class="dr-search-box">
+        <input id="dr-group-search" type="search" placeholder="搜索群聊名称…" aria-label="搜索群聊">
+      </div>
+      <div class="dr-group-list" id="dr-group-list">
+        <div class="dr-empty">正在读取群聊列表…</div>
+      </div>
+    </aside>
+
+    <!-- 中栏：范围、消息类型、6 模块与 6 套版式模板 -->
+    <section class="dr-col-mid">
+      <div class="dr-mid-scroll" id="dr-mid-scroll">
+        <div class="dr-hero-head">
+          <div>
+            <h2 id="dr-cur-title">生成群聊日报</h2>
+            <p class="dr-cur-meta" id="dr-cur-meta">请在左侧选择一个群聊</p>
+          </div>
+          <div class="dr-hero-pills" id="dr-hero-pills"></div>
+        </div>
+
+        <!-- 总结范围 -->
+        <div class="dr-block">
+          <div class="dr-block-head">
+            <span class="dr-block-title">总结范围</span>
+            <span class="dr-block-stat" id="dr-range-stat">0 条消息</span>
+          </div>
+          <div class="dr-range-seg" id="dr-range-seg" role="radiogroup" aria-label="总结时间范围">
+            <button type="button" class="dr-seg active" data-range="today">今日</button>
+            <button type="button" class="dr-seg" data-range="yesterday">昨日</button>
+            <button type="button" class="dr-seg" data-range="7d">近 7 天</button>
+            <button type="button" class="dr-seg" data-range="custom">自定义</button>
+          </div>
+          <div class="dr-custom-dates hidden" id="dr-custom-dates">
+            <label>开始日期 <input type="date" id="dr-start-date"></label>
+            <span class="dr-date-sep">至</span>
+            <label>结束日期 <input type="date" id="dr-end-date"></label>
+            <button type="button" class="btn btn-sm" id="dr-apply-dates">刷新统计</button>
+          </div>
+        </div>
+
+        <!-- 纳入的消息类型（实时条数统计） -->
+        <div class="dr-block">
+          <div class="dr-block-head">
+            <span class="dr-block-title">纳入的消息类型</span>
+            <span class="dr-block-hint">至少选择一种</span>
+          </div>
+          <div class="dr-type-grid" id="dr-type-grid"></div>
+        </div>
+
+        <!-- 日报内容（6 大结构化模块开关） -->
+        <div class="dr-block">
+          <div class="dr-block-head">
+            <span class="dr-block-title">日报内容</span>
+            <span class="dr-block-hint">勾选希望 AI 重点提炼的板块</span>
+          </div>
+          <div class="dr-section-grid" id="dr-section-grid"></div>
+          <div class="dr-focus-row">
+            <input id="dr-extra-focus" type="text" maxlength="160" placeholder="可选：补充本次特别关注的主题，例如「优先整理提到的开源项目和部署命令」…">
+          </div>
+        </div>
+
+        <!-- 可视化版式模板（单选 1 套生成呈现） -->
+        <div class="dr-block">
+          <div class="dr-block-head">
+            <span class="dr-block-title">日报版式</span>
+            <span class="dr-block-hint">单选 1 套排版风格，生成后将按所选版式呈现</span>
+          </div>
+          <div class="dr-tpl-groups" id="dr-tpl-groups"></div>
+        </div>
+      </div>
+
+      <!-- 中栏底部吸底操作栏（单行克制布局 + 自定义引擎浮层菜单） -->
+      <div class="dr-mid-foot">
+        <div class="dr-engine-picker" id="dr-engine-picker">
+          <button type="button" class="dr-engine-trigger" id="dr-engine-trigger" aria-haspopup="listbox" aria-expanded="false">
+            <span class="dr-engine-dot" id="dr-engine-dot"></span>
+            <span class="dr-engine-name" id="dr-engine-name">检测模型中…</span>
+            <span class="dr-engine-badge hidden" id="dr-engine-badge"></span>
+            <svg class="dr-engine-caret" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4.5 6.5L8 10l3.5-3.5"/></svg>
+          </button>
+          <span class="dr-engine-tip" id="dr-engine-tip">配置正常 · 所选内容仅发往当前模型</span>
+          <div class="dr-engine-menu hidden" id="dr-engine-menu" role="listbox" aria-label="选择 AI 引擎">
+            <div class="dr-engine-menu-list" id="dr-engine-menu-list"></div>
+            <div class="dr-engine-menu-foot">
+              <button type="button" class="dr-em-action" id="dr-engine-refresh">重新检测本机 CLI</button>
+              <a href="#/ai" class="dr-em-link">配置引擎 →</a>
+            </div>
+          </div>
+        </div>
+        <div class="dr-foot-actions">
+          <button type="button" class="btn btn-sm" id="dr-btn-view" disabled>查看结果</button>
+          <button type="button" class="btn btn-primary btn-sm dr-btn-gen" id="dr-btn-generate" disabled>开始生成日报</button>
+        </div>
+      </div>
+    </section>
+
+    <!-- 右栏：真实 4 阶段任务状态与本群历史 -->
+    <aside class="dr-col-right">
+      <div class="dr-panel-head">
+        <div>
+          <h3>任务状态</h3>
+          <p class="dr-sub" id="dr-task-status-sub">等待开始</p>
+        </div>
+      </div>
+      <ol class="dr-pipeline" id="dr-pipeline">
+        <li class="dr-stage pending" data-stage="read">
+          <span class="dr-stage-ico"></span>
+          <div class="dr-stage-body">
+            <b>读取并筛选聊天记录</b>
+            <span>等待中</span>
+          </div>
+        </li>
+        <li class="dr-stage pending" data-stage="prepare">
+          <span class="dr-stage-ico"></span>
+          <div class="dr-stage-body">
+            <b>整理日报输入</b>
+            <span>等待中</span>
+          </div>
+        </li>
+        <li class="dr-stage pending" data-stage="generate">
+          <span class="dr-stage-ico"></span>
+          <div class="dr-stage-body">
+            <b>调用模型生成内容</b>
+            <span>等待中</span>
+          </div>
+        </li>
+        <li class="dr-stage pending" data-stage="archive">
+          <span class="dr-stage-ico"></span>
+          <div class="dr-stage-body">
+            <b>渲染并归档结果</b>
+            <span>等待中</span>
+          </div>
+        </li>
+      </ol>
+
+      <div class="dr-right-history">
+        <div class="dr-rh-head">
+          <b>本群历史日报</b>
+          <span id="dr-rh-count" class="dim">0 份</span>
+        </div>
+        <div class="dr-rh-list" id="dr-rh-list">
+          <div class="dr-empty-sm">生成后的日报会自动归档在这里</div>
+        </div>
+      </div>
+
+      <div class="dr-safety-note">
+        模型调用耗时取决于你配置的服务，当前仅展示真实执行阶段。本功能严格纯本地只读归档，绝不自动向微信发送消息。
+      </div>
+    </aside>
+  </div>
+
+  <!-- 视图二：定时自动日报配置 -->
+  <div class="dr-schedule-view hidden" id="dr-panel-schedule">
+    <div class="dr-sched-grid">
+      <div class="dr-card">
+        <div class="dr-card-head">
+          <div>
+            <h3>定时自动日报</h3>
+            <p class="dr-sub">到达每日设定时间后，后台静默为勾选群聊生成并归档，第二天打开直接阅读或存图</p>
+          </div>
+          <label class="dr-switch">
+            <input type="checkbox" id="dr-sc-enabled">
+            <span class="dr-switch-track"></span>
+            <span class="dr-switch-txt">启用定时</span>
+          </label>
+        </div>
+
+        <div class="dr-form-grid">
+          <label class="dr-field">
+            <span>每日触发时间</span>
+            <input type="time" id="dr-sc-time" value="22:00">
+          </label>
+          <label class="dr-field">
+            <span>自动总结周期</span>
+            <select id="dr-sc-range">
+              <option value="today">总结当日（适合晚间 21:00–23:30）</option>
+              <option value="yesterday">总结昨日（适合次日 08:00–10:00 晨报）</option>
+            </select>
+          </label>
+          <label class="dr-field">
+            <span>默认展示版式</span>
+            <select id="dr-sc-tpl"></select>
+          </label>
+          <label class="dr-field">
+            <span>最少消息门槛（低于此数自动跳过）</span>
+            <input type="number" id="dr-sc-min" min="1" max="500" value="5">
+          </label>
+        </div>
+
+        <div class="dr-sc-status" id="dr-sc-status">
+          <b>上次执行回执：</b><span id="dr-sc-last">尚未执行</span>
+        </div>
+
+        <div class="dr-sc-actions">
+          <button type="button" class="btn btn-primary" id="dr-sc-save">保存定时配置</button>
+          <button type="button" class="btn" id="dr-sc-run-now">立即试跑一次</button>
+        </div>
+        <p class="dr-sc-safe-tip">安全边界：仅在软件运行时于本地静默生成并存入「历史归档」，绝不操控微信客户端代发群消息。</p>
+      </div>
+
+      <div class="dr-card dr-sc-targets-card">
+        <div class="dr-card-head">
+          <div>
+            <h3>订阅自动日报的群聊</h3>
+            <p class="dr-sub">最多可勾选 20 个重点群聊（已选 <b id="dr-sc-picked-cnt">0</b> 个）</p>
+          </div>
+          <input id="dr-sc-search" type="search" placeholder="筛选群聊…" class="dr-sc-search">
+        </div>
+        <div class="dr-sc-targets" id="dr-sc-targets"></div>
+      </div>
+    </div>
+  </div>
+
+  <!-- 视图三：全账号历史归档 -->
+  <div class="dr-archive-view hidden" id="dr-panel-archive">
+    <div class="dr-archive-bar">
+      <input id="dr-archive-search" type="search" placeholder="按群名、标题或关键词搜索历史日报…">
+      <button type="button" class="btn" id="dr-archive-refresh">刷新归档</button>
+    </div>
+    <div class="dr-archive-grid" id="dr-archive-grid">
+      <div class="dr-empty">暂无历史日报归档</div>
+    </div>
+  </div>
+</div>
+
+<!-- 沉浸式日报阅读 / 一键复制长图 / 高清 PNG 导出弹窗 -->
+<div class="dr-modal hidden" id="dr-viewer-modal" role="dialog" aria-modal="true" aria-label="群聊日报预览">
+  <div class="dr-viewer-shell">
+    <div class="dr-viewer-top">
+      <div class="dr-viewer-meta">
+        <b id="dr-v-title">群聊日报</b>
+        <span id="dr-v-sub"></span>
+      </div>
+      <div class="dr-viewer-ops">
+        <label class="dr-v-tpl-wrap" title="当前按你指定的版式呈现，需要时也可临时切换其他风格">
+          <span>版式</span>
+          <select id="dr-v-tpl-select" class="dr-v-tpl-select" aria-label="切换日报版式"></select>
+        </label>
+        <button type="button" class="btn btn-primary btn-sm" id="dr-v-copy-img" title="将 2x 高清长图直接复制到剪贴板，切回微信 ⌘V 粘贴发群">复制长图</button>
+        <button type="button" class="btn btn-sm" id="dr-v-png" title="保存 2x 高清 PNG 长图到本地">保存 PNG</button>
+        <button type="button" class="btn btn-sm" id="dr-v-html" title="导出独立离线单文件 HTML">导出 HTML</button>
+        <button type="button" class="btn btn-sm" id="dr-v-md" title="复制整份 Markdown 文本">复制 MD</button>
+        <button type="button" class="dr-icon-close" id="dr-v-close" aria-label="关闭">×</button>
+      </div>
+    </div>
+    <div class="dr-viewer-stage" id="dr-viewer-stage">
+      <div class="dr-viewer-canvas" id="dr-viewer-canvas"></div>
+    </div>
+  </div>
+</div>

@@ -144,6 +144,18 @@
 .c-action:disabled { opacity: .45; cursor: not-allowed; }
 .c-action-primary { border-color: var(--accent); background: var(--accent); color: var(--on-accent); }
 .c-action-primary:hover:not(:disabled) { background: var(--accent-hover); border-color: var(--accent-hover); color: var(--on-accent); }
+.c-action-daily {
+  border-color: #0b7a54;
+  background: linear-gradient(135deg, #0d8a5e 0%, #07a960 100%);
+  color: #ffffff;
+  font-weight: 600;
+  box-shadow: 0 2px 8px rgba(7, 169, 96, .22);
+}
+.c-action-daily:hover:not(:disabled) {
+  background: linear-gradient(135deg, #0a7851 0%, #069956 100%);
+  border-color: #096947;
+  color: #ffffff;
+}
 .c-action.copied, .m-copy.copied { background: var(--accent); border-color: var(--accent); color: var(--on-accent); }
 .c-body { flex: 1; min-height: 0; position: relative; overflow: hidden; }
 #c-msgs {

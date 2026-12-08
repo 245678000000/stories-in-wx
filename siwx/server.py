@@ -166,6 +166,7 @@ from siwx.api_ai import bp as ai_bp  # noqa: E402
 from siwx.api_cloud import bp as cloud_bp  # noqa: E402
 from siwx.api_fav import bp as fav_bp  # noqa: E402
 from siwx.api_voice import bp as voice_bp  # noqa: E402
+from siwx.api_daily import bp as daily_bp  # noqa: E402
 app.register_blueprint(chat_bp)
 app.register_blueprint(settings_bp)
 app.register_blueprint(export_bp)
@@ -179,6 +180,7 @@ app.register_blueprint(ai_bp)
 app.register_blueprint(cloud_bp)
 app.register_blueprint(fav_bp)
 app.register_blueprint(voice_bp)
+app.register_blueprint(daily_bp)
 
 # 插件发现与加载（目录自动发现，逐插件隔离；失败不阻塞启动）
 from siwx.plugins import load_all as _load_plugins  # noqa: E402
@@ -1572,6 +1574,8 @@ def run_server(host="127.0.0.1", port=8787, open_browser=True,
     logging.getLogger("werkzeug").disabled = True
 
     _start_auto_sync_scheduler()
+    from siwx import daily_report as _daily_report
+    _daily_report.start_daily_scheduler()
 
     def _is_heavy_busy() -> bool:
         with _lock:

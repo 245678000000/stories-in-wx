@@ -189,6 +189,18 @@ async function init() {
     }));
     location.hash = '#/ai';
   });
+  el('c-daily')?.addEventListener('click', () => {
+    if (!currentChat || !currentChat.is_group) {
+      toast('请先在左侧打开一个群聊', true);
+      return;
+    }
+    sessionStorage.setItem('siwx-daily-preset', JSON.stringify({
+      account,
+      chat: currentChat.username,
+      display: currentChat.display,
+    }));
+    location.hash = '#/daily';
+  });
   el('c-stats-close').addEventListener('click', closeStatsModal);
   el('c-stats-modal').addEventListener('click', (ev) => {
     if (ev.target === el('c-stats-modal')) closeStatsModal();
@@ -634,10 +646,15 @@ async function openChat(s) {
   filterSender = '';
   currentMembers = [];
   const memBtn = el('c-members');
+  const dailyBtn = el('c-daily');
   const senderSel = el('c-sender-select');
   if (memBtn) {
     memBtn.classList.toggle('hidden', !s.is_group);
     memBtn.disabled = !s.is_group;
+  }
+  if (dailyBtn) {
+    dailyBtn.classList.toggle('hidden', !s.is_group);
+    dailyBtn.disabled = !s.is_group;
   }
   if (senderSel) {
     senderSel.classList.toggle('hidden', !s.is_group);
