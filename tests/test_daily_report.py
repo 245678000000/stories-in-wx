@@ -1,10 +1,12 @@
 """AI 群聊日报模块完整单元测试（纯合成临时数据库，零真实个人数据）。"""
+import gc
 import hashlib
 import json
 import sqlite3
 import tempfile
 import time
 import unittest
+from contextlib import closing
 from datetime import datetime
 from pathlib import Path
 from unittest import mock
@@ -22,7 +24,7 @@ def _create_mock_account(root: Path, account: str = "wxid_owner_1234",
     (acc / "message").mkdir(parents=True, exist_ok=True)
 
     # contact.db
-    with sqlite3.connect(acc / "contact" / "contact.db") as conn:
+    with closing(sqlite3.connect(acc / "contact" / "contact.db")) as conn:
         conn.execute(
             "CREATE TABLE contact (username TEXT, nick_name TEXT, remark TEXT, "
             "flag INTEGER DEFAULT 0, verify_flag INTEGER DEFAULT 0, alias TEXT DEFAULT '')"
@@ -40,7 +42,7 @@ def _create_mock_account(root: Path, account: str = "wxid_owner_1234",
         conn.commit()
 
     # session.db
-    with sqlite3.connect(acc / "session" / "session.db") as conn:
+    with closing(sqlite3.connect(acc / "session" / "session.db")) as conn:
         conn.execute(
             "CREATE TABLE SessionTable (username TEXT, summary TEXT, sort_timestamp INTEGER)"
         )
@@ -66,7 +68,7 @@ def _create_mock_account(root: Path, account: str = "wxid_owner_1234",
         "<refermsg><displayname>林舟</displayname><content>建议纯本地读取</content></refermsg>"
         "</appmsg></msg>"
     )
-    with sqlite3.connect(acc / "message" / "message_0.db") as conn:
+    with closing(sqlite3.connect(acc / "message" / "message_0.db")) as conn:
         conn.execute("CREATE TABLE Name2Id (rowid INTEGER PRIMARY KEY, user_name TEXT)")
         conn.executemany(
             "INSERT INTO Name2Id (rowid, user_name) VALUES (?, ?)",
@@ -119,6 +121,7 @@ class TestDailyReport(unittest.TestCase):
         self.p_root.stop()
         self.p_out.stop()
         self.p_data.stop()
+        gc.collect()
         self._tmp.cleanup()
 
     def test_resolve_date_range_modes(self):
