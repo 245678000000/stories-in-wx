@@ -1,6 +1,27 @@
 <div class="settings">
   <div class="card">
-    <div class="card-head"><h2>版本与更新</h2><span class="hint" id="s-version-meta">检测中…</span></div>
+    <div class="card-head">
+      <h2>版本与自动更新</h2>
+      <div class="s-upd-head-ops">
+        <span class="hint" id="s-version-meta">检测中…</span>
+        <button class="btn btn-sm" id="s-check-update" type="button">立即检查更新</button>
+      </div>
+    </div>
+    <div class="s-upd-pref">
+      <label class="s-switch">
+        <input type="checkbox" id="s-upd-auto" checked>
+        <span>启动与定时自动检查更新</span>
+      </label>
+      <div class="s-upd-freq">
+        <span class="dim">检查频率</span>
+        <select id="s-upd-interval" class="s-upd-select" aria-label="自动检查更新频率">
+          <option value="0">每次启动时</option>
+          <option value="6" selected>每 6 小时</option>
+          <option value="24">每 24 小时</option>
+          <option value="168">每周一次</option>
+        </select>
+      </div>
+    </div>
     <div id="s-version">加载中…</div>
   </div>
 
@@ -182,7 +203,8 @@
       <p>微信 4.x 数据库密钥提取、解密、聊天查看、多格式导出工具。</p>
       <div class="a-row"><span>开发者</span><b><a href="https://upxuu.com" target="_blank" rel="noopener">UPXUU</a></b></div>
       <div class="a-row"><span>博客</span><b><a href="https://upxuu.com" target="_blank" rel="noopener">upxuu.com</a></b></div>
-      <div class="a-row"><span>源码</span><b><a href="https://github.com/ImUpXuu/SIWX" target="_blank" rel="noopener">github.com/ImUpXuu/SIWX</a></b></div>
+      <div class="a-row"><span>当前仓库</span><b><a href="https://github.com/245678000000/stories-in-wx" target="_blank" rel="noopener">github.com/245678000000/stories-in-wx</a></b></div>
+      <div class="a-row"><span>上游项目</span><b><a href="https://github.com/ImUpXuu/SIWX" target="_blank" rel="noopener">github.com/ImUpXuu/SIWX</a></b></div>
       <div class="a-row"><span>许可证</span><b>AGPL-3.0（商用支持需另行授权）</b></div>
     </div>
   </div>

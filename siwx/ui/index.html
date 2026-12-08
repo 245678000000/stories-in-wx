@@ -7,7 +7,7 @@
 <meta name="theme-color" content="#f6f6f4">
 <title>stories-in-wx</title>
 <link rel="icon" href="data:image/svg+xml,%3Csvg%20xmlns='http://www.w3.org/2000/svg'%20viewBox='0%200%2064%2064'%3E%3Crect%20width='64'%20height='64'%20rx='14'%20fill='%2307c160'/%3E%3Ctext%20x='32'%20y='44'%20font-size='36'%20text-anchor='middle'%20fill='%23ffffff'%3E%E2%9C%A6%3C/text%3E%3C/svg%3E">
-<link rel="stylesheet" href="/app.css?v=2026120810">
+<link rel="stylesheet" href="/app.css?v=2026120811">
 </head>
 <body>
 <div class="shell">
@@ -45,8 +45,13 @@
       <a href="#/cloud" data-page="cloud" title="云端同步"><span class="ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M17.5 19H7a4.5 4.5 0 0 1-.5-8.97A6 6 0 0 1 18.2 9.2 4 4 0 0 1 17.5 19z"/></svg></span><span>云端同步</span></a>
       <a href="#/mcp" data-page="mcp" title="Agent 接入（Reader Skill 与 MCP）"><span class="ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M10.5 13.5a4.6 4.6 0 0 0 6.5 0l2.3-2.3a4.6 4.6 0 1 0-6.5-6.5l-1.2 1.2"/><path d="M13.5 10.5a4.6 4.6 0 0 0-6.5 0l-2.3 2.3a4.6 4.6 0 1 0 6.5 6.5l1.2-1.2"/></svg></span><span>Agent 接入</span></a>
       <a href="#/logs" data-page="logs" title="日志"><span class="ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M8.5 6H21M8.5 12H21M8.5 18H21"/><path d="M3.5 6h.01M3.5 12h.01M3.5 18h.01"/></svg></span><span>日志</span></a>
-      <a href="#/settings" data-page="settings" title="设置"><span class="ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M21 6h-6M9 6H3M21 12h-9M6 12H3M21 18h-3M12 18H3"/><circle cx="12" cy="6" r="2"/><circle cx="15" cy="12" r="2"/><circle cx="15" cy="18" r="2"/></svg></span><span>设置</span></a>
+      <a href="#/settings" data-page="settings" title="设置"><span class="ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M21 6h-6M9 6H3M21 12h-9M6 12H3M21 18h-3M12 18H3"/><circle cx="12" cy="6" r="2"/><circle cx="15" cy="12" r="2"/><circle cx="15" cy="18" r="2"/></svg></span><span>设置</span><span id="nav-settings-dot" class="nav-upd-dot" hidden aria-label="有可用更新"></span></a>
     </nav>
+
+    <button id="side-update" class="side-update" type="button" hidden title="发现新版本，点击查看更新详情">
+      <span class="side-upd-dot" aria-hidden="true"></span>
+      <span id="side-update-txt" class="side-upd-txt">发现新版本</span>
+    </button>
 
     <div class="side-foot">
       <div class="mini" id="side-wx">微信：检测中…</div>
@@ -89,7 +94,19 @@
   });
 })();
 </script>
-<script src="/common.js?v=2026120810"></script>
-<script src="/app.js?v=2026120810"></script>
+<div id="sx-update-banner" class="sx-upd-banner" role="status" aria-live="polite" hidden>
+  <div class="sx-upd-head">
+    <span class="sx-upd-badge" id="sx-upd-ver">发现新版本</span>
+    <button id="sx-upd-close" class="sx-upd-close" type="button" aria-label="本次稍后提醒">×</button>
+  </div>
+  <div id="sx-upd-notes" class="sx-upd-notes"></div>
+  <div class="sx-upd-ops">
+    <button id="sx-upd-primary" class="btn btn-primary btn-sm" type="button">立即更新</button>
+    <button id="sx-upd-detail" class="btn btn-sm" type="button">更新详情</button>
+    <button id="sx-upd-ignore" class="btn btn-sm sx-upd-ghost" type="button">忽略此版</button>
+  </div>
+</div>
+<script src="/common.js?v=2026120811"></script>
+<script src="/app.js?v=2026120811"></script>
 </body>
 </html>

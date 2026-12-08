@@ -1566,6 +1566,8 @@ def _start_background_services(host: str, port: int, trust_lan: bool = False) ->
     _start_auto_sync_scheduler()
     from siwx import daily_report as _daily_report
     _daily_report.start_daily_scheduler()
+    from siwx import auto_update as _auto_update
+    _auto_update.start_update_scheduler()
 
     def _is_heavy_busy() -> bool:
         with _lock:

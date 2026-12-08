@@ -69,61 +69,196 @@ async function saveAutoSync() {
   await loadAutoSync();
 }
 
-async function loadVersion() {
+function renderVersionState(st) {
   const box = el('s-version');
   const meta = el('s-version-meta');
-  try {
-    const cur = await fetchJSON('/api/update/current');
-    const chk = await fetchJSON(`/api/update/check?_=${Date.now()}`);
-    const lines = [];
-    lines.push(`<div class="ov-row"><span>当前版本</span><span class="pill pill-green">v${esc(cur.version)}</span></div>`);
-    lines.push(`<div class="ov-row"><span>运行模式</span><span class="dim">${cur.frozen ? '打包产物' : '源码运行'}</span></div>`);
-    lines.push(`<div class="ov-row"><span>平台</span><span class="dim">${esc(cur.platform)}</span></div>`);
+  if (!box || !st) return;
 
-    if (chk.has_update && chk.remote) {
-      const rv = chk.remote.version;
-      const notes = esc((chk.remote.notes || "").slice(0, 200));
-      lines.push(`<div class="ov-row"><span>最新版本</span><span class="pill pill-amber">v${esc(rv)} ↗</span></div>`);
-      lines.push(`<div class="ov-row"><span>更新内容</span><span class="dim">${notes}</span></div>`);
-      if (chk.update_available) {
-        lines.push(`<div class="ov-row"><button class="btn btn-primary" id="s-do-update">更新到 v${esc(rv)}</button></div>`);
-      } else {
-        lines.push(`<div class="ov-row"><span class="dim">源码运行模式，请手动 git pull 更新</span></div>`);
-      }
-    } else {
-      lines.push(`<div class="ov-row"><span>状态</span><span class="pill pill-green">已是最新</span></div>`);
+  const autoCb = el('s-upd-auto');
+  const freqSel = el('s-upd-interval');
+  if (autoCb) autoCb.checked = !!st.auto_check;
+  if (freqSel) {
+    const allowed = ['0', '6', '24', '168'];
+    const val = String(st.interval_hours ?? 6);
+    freqSel.value = allowed.includes(val) ? val : '6';
+    freqSel.disabled = !st.auto_check;
+  }
+
+  const lines = [];
+  lines.push(`<div class="ov-row"><span>当前版本</span><span class="pill pill-green">v${esc(st.current)}</span><span class="dim">${st.frozen ? '打包客户端' : '源码运行'} · ${esc(st.platform)}</span></div>`);
+  const lastStr = st.last_checked_at ? fmtLastRun(st.last_checked_at) : '尚未检查';
+  const lastState = st.last_ok === false ? '（上次联网失败）' : '';
+  lines.push(`<div class="ov-row"><span>上次检查</span><span class="dim">${esc(lastStr)}${esc(lastState)}</span><a class="dim" href="${esc(st.release_url || '#')}" target="_blank" rel="noopener">GitHub Releases ↗</a></div>`);
+
+  if (st.has_update && st.remote) {
+    const rv = st.remote.version;
+    const notes = esc((st.remote.notes || '').slice(0, 260));
+    const ignBadge = st.is_ignored ? ' <span class="pill pill-gray">已跳过弹窗提醒</span>' : '';
+    lines.push(`<div class="ov-row"><span>最新版本</span><span class="pill pill-amber">v${esc(rv)} ↗</span><span>${ignBadge}</span></div>`);
+    if (notes) {
+      lines.push(`<div class="ov-row"><span>更新内容</span><span class="dim">${notes}</span><span></span></div>`);
     }
-    box.innerHTML = lines.join('');
-    meta.textContent = '';               // 运行模式/平台已在下方逐行展示，不再重复开发者术语
+    const ops = [];
+    if (st.update_available) {
+      ops.push(`<button class="btn btn-primary" id="s-do-update" type="button">立即更新到 v${esc(rv)}</button>`);
+    } else {
+      ops.push(`<a class="btn btn-primary" href="${esc(st.release_url || '#')}" target="_blank" rel="noopener">前往下载 v${esc(rv)}</a>`);
+      ops.push(`<button class="btn" id="s-copy-git-pull" type="button">复制 git pull 命令</button>`);
+    }
+    if (st.is_ignored) {
+      ops.push(`<button class="btn" id="s-unignore-update" type="button">恢复弹窗提醒</button>`);
+    } else {
+      ops.push(`<button class="btn" id="s-ignore-update" type="button">忽略此版本</button>`);
+    }
+    lines.push(`<div class="ov-row"><span>更新操作</span><div class="s-upd-actions">${ops.join('')}</div><span></span></div>`);
+  } else if (st.last_ok === false && st.last_error) {
+    lines.push(`<div class="ov-row"><span>状态</span><span class="pill pill-amber">检查失败</span><span class="dim">${esc(st.last_error)}</span></div>`);
+  } else {
+    lines.push(`<div class="ov-row"><span>状态</span><span class="pill pill-green">已是最新</span><span class="dim">自动更新源：${esc(st.repo || '')}</span></div>`);
+  }
 
-    const btn = el('s-do-update');
-    if (btn) {
-      btn.addEventListener('click', async () => {
-        if (!window.confirm('确定更新？应用将自动重启。')) return;
-        btn.disabled = true;
-        btn.textContent = '更新中…';
-        try {
-          const r = await fetchJSON('/api/update/do', {
-            method: 'POST', headers: { 'content-type': 'application/json' },
-            body: JSON.stringify(chk.remote || {}),
-          });
-          if (r.ok) {
-            toast(r.message || '更新已启动，应用将重启');
-          } else {
-            toast('更新失败：' + (r.message || '未知错误'), true);
-            btn.disabled = false;
-            btn.textContent = `更新到 v${esc(chk.remote?.version || '')}`;
-          }
-        } catch (e) {
-          toast('更新失败：' + e.message, true);
-          btn.disabled = false;
-          btn.textContent = `更新到 v${chk.remote?.version || ''}`;
-        }
+  box.innerHTML = lines.join('');
+  if (meta) {
+    meta.textContent = st.has_update && st.remote
+      ? `可更新至 v${st.remote.version}`
+      : (st.last_checked_at ? `上次检查 ${fmtLastRun(st.last_checked_at)}` : '就绪');
+  }
+  if (typeof window.SX.refreshUpdateBadge === 'function') {
+    window.SX.refreshUpdateBadge(st);
+  }
+
+  el('s-copy-git-pull')?.addEventListener('click', async () => {
+    const ok = await copyText('git pull --ff-only');
+    toast(ok ? '已复制 git pull --ff-only' : '复制失败', !ok);
+  });
+  el('s-ignore-update')?.addEventListener('click', async () => {
+    const rv = st.remote?.version || '';
+    if (!rv) return;
+    try {
+      const next = await fetchJSON('/api/update/config', {
+        method: 'POST', headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ ignored_version: rv }),
       });
+      renderVersionState(next);
+      toast(`已忽略 v${rv} 的自动弹窗提醒`);
+    } catch (e) {
+      toast('操作失败：' + e.message, true);
+    }
+  });
+  el('s-unignore-update')?.addEventListener('click', async () => {
+    try {
+      const next = await fetchJSON('/api/update/config', {
+        method: 'POST', headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ ignored_version: '' }),
+      });
+      renderVersionState(next);
+      toast('已恢复新版本提醒');
+    } catch (e) {
+      toast('操作失败：' + e.message, true);
+    }
+  });
+
+  const btn = el('s-do-update');
+  if (btn) {
+    btn.addEventListener('click', async () => {
+      if (!window.confirm(`确定更新到 v${st.remote?.version || ''}？下载校验完成后应用将自动重启。`)) return;
+      btn.disabled = true;
+      btn.textContent = '更新中…';
+      try {
+        const r = await fetchJSON('/api/update/do', {
+          method: 'POST', headers: { 'content-type': 'application/json' },
+          body: '{}',
+        });
+        if (r.ok) {
+          toast(r.message || '更新已启动，应用将重启');
+        } else {
+          toast('更新失败：' + (r.message || '未知错误'), true);
+          btn.disabled = false;
+          btn.textContent = `立即更新到 v${esc(st.remote?.version || '')}`;
+        }
+      } catch (e) {
+        toast('更新失败：' + e.message, true);
+        btn.disabled = false;
+        btn.textContent = `立即更新到 v${esc(st.remote?.version || '')}`;
+      }
+    });
+  }
+}
+
+async function saveUpdatePref() {
+  const autoCb = el('s-upd-auto');
+  const freqSel = el('s-upd-interval');
+  if (!autoCb || !freqSel) return;
+  const enabled = !!autoCb.checked;
+  freqSel.disabled = !enabled;
+  try {
+    const st = await fetchJSON('/api/update/config', {
+      method: 'POST', headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        auto_check: enabled,
+        interval_hours: Number(freqSel.value || 6),
+      }),
+    });
+    renderVersionState(st);
+    toast(enabled ? '已开启自动检查更新' : '已关闭自动检查更新');
+  } catch (e) {
+    toast('保存自动更新设置失败：' + e.message, true);
+  }
+}
+
+async function runManualUpdateCheck(silent = false) {
+  const btn = el('s-check-update');
+  const meta = el('s-version-meta');
+  if (btn) { btn.disabled = true; btn.textContent = '检查中…'; }
+  if (meta) meta.textContent = '正在联网检查…';
+  try {
+    const st = await fetchJSON(`/api/update/check?_=${Date.now()}`);
+    if (!el('s-version')) return;
+    renderVersionState(st);
+    if (!silent) {
+      if (st.has_update && st.remote) {
+        toast(`发现新版本 v${st.remote.version}`);
+      } else if (st.last_ok === false) {
+        toast('检查更新失败：' + (st.last_error || '网络不可用'), true);
+      } else {
+        toast(`当前已是最新版本 v${st.current}`);
+      }
     }
   } catch (e) {
-    box.innerHTML = `<div class="empty">${esc(e.message)}</div>`;
-    meta.textContent = '版本检测失败';
+    if (el('s-version')) el('s-version').innerHTML = `<div class="empty">${esc(e.message)}</div>`;
+    if (meta) meta.textContent = '版本检测失败';
+    if (!silent) toast('检查更新失败：' + e.message, true);
+  } finally {
+    if (btn && btn.isConnected) {
+      btn.disabled = false;
+      btn.textContent = '立即检查更新';
+    }
+  }
+}
+
+async function loadVersion() {
+  const btn = el('s-check-update');
+  const autoCb = el('s-upd-auto');
+  const freqSel = el('s-upd-interval');
+  if (btn && !btn._bound) {
+    btn._bound = true;
+    btn.addEventListener('click', () => runManualUpdateCheck(false));
+  }
+  if (autoCb && !autoCb._bound) {
+    autoCb._bound = true;
+    autoCb.addEventListener('change', saveUpdatePref);
+  }
+  if (freqSel && !freqSel._bound) {
+    freqSel._bound = true;
+    freqSel.addEventListener('change', saveUpdatePref);
+  }
+  try {
+    const cached = await fetchJSON('/api/update/status');
+    if (el('s-version')) renderVersionState(cached);
+    await runManualUpdateCheck(true);
+  } catch (e) {
+    if (el('s-version')) el('s-version').innerHTML = `<div class="empty">${esc(e.message)}</div>`;
+    if (el('s-version-meta')) el('s-version-meta').textContent = '版本检测失败';
   }
 }
 

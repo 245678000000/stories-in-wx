@@ -47,7 +47,7 @@ def _default_repo() -> str:
         return url.split(":", 1)[1].removesuffix(".git")
     if "github.com/" in url:
         return url.split("github.com/", 1)[1].removesuffix(".git")
-    return "ImUpXuu/SIWX"
+    return "245678000000/stories-in-wx"
 
 
 def build_version_json(tag: str, repo: str) -> dict:

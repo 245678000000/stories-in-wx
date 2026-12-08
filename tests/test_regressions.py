@@ -1601,7 +1601,7 @@ class TestVersionSource(unittest.TestCase):
         from siwx import __version__
         from siwx.auto_update import current_version
         self.assertEqual(current_version(), __version__)
-        self.assertEqual(__version__, "5.9.0")
+        self.assertEqual(__version__, "5.10.0")
 
     def test_release_metadata_matches_package_version(self):
         """version.json 与 README 徽章的版本号必须跟 __version__ 一致。
@@ -3355,8 +3355,9 @@ class TestUpdateChainHardening(unittest.TestCase):
         """P1-4：第三方反代 raw.gh.1s.fan 只用于版本号发现，出现在哈希或
         产物位置一律拒绝——代理投毒无法伪造可执行的更新内容。"""
         from siwx import auto_update
-        proxy_sum = "https://raw.gh.1s.fan/ImUpXuu/SIWX/main/SHA256SUMS.txt"
-        proxy_asset = "https://raw.gh.1s.fan/ImUpXuu/SIWX/main/x.exe"
+        repo = auto_update.GITHUB_REPO
+        proxy_sum = f"https://raw.gh.1s.fan/{repo}/main/SHA256SUMS.txt"
+        proxy_asset = f"https://raw.gh.1s.fan/{repo}/main/x.exe"
         # 版本号发现仍保留反代（加速/可达性），仅限 version.json 位置
         self.assertIn("raw.gh.1s.fan", " ".join(auto_update.VERSION_URLS))
         self.assertNotIn("raw.gh.1s.fan", auto_update._ALLOWED_UPDATE_HOSTS)
@@ -3375,9 +3376,10 @@ class TestUpdateChainHardening(unittest.TestCase):
     def test_manifest_url_requires_https(self):
         """P2-4：明文 http 的 manifest URL 一律拒绝，防中间人整体替换。"""
         from siwx import auto_update
+        repo = auto_update.GITHUB_REPO
         for bad in (
-            "http://github.com/ImUpXuu/SIWX/releases/download/v5.0.6/x.exe",
-            "http://raw.githubusercontent.com/ImUpXuu/SIWX/main/SHA256SUMS.txt",
+            f"http://github.com/{repo}/releases/download/v5.0.6/x.exe",
+            f"http://raw.githubusercontent.com/{repo}/main/SHA256SUMS.txt",
             "http://evil.com/x.exe",
         ):
             self.assertFalse(auto_update._manifest_url_allowed(bad), bad)
@@ -4353,8 +4355,9 @@ class TestAuditFixes20261006(TempRootCase):
 
     def test_artifact_origin_pinned_to_repo_path(self):
         from siwx import auto_update
+        repo = auto_update.GITHUB_REPO
         self.assertTrue(auto_update._manifest_url_allowed(
-            "https://github.com/ImUpXuu/SIWX/releases/download/v5.0.6/x.exe"))
+            f"https://github.com/{repo}/releases/download/v5.0.6/x.exe"))
         # 只校验 host 时 github.com/attacker/... 也会放行 —— 必须拒绝
         self.assertFalse(auto_update._manifest_url_allowed(
             "https://github.com/attacker/SIWX/releases/download/v1/evil.exe"))
@@ -4362,7 +4365,7 @@ class TestAuditFixes20261006(TempRootCase):
         self.assertFalse(auto_update._manifest_url_allowed(""))
         # P2-4：明文 http 拒绝；P2-5：objects 域拒绝
         self.assertFalse(auto_update._manifest_url_allowed(
-            "http://github.com/ImUpXuu/SIWX/releases/download/v5.0.6/x.exe"))
+            f"http://github.com/{repo}/releases/download/v5.0.6/x.exe"))
         self.assertFalse(auto_update._manifest_url_allowed(
             "https://objects.githubusercontent.com/s3-signed/x.exe"))
 

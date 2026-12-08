@@ -4,7 +4,7 @@
 
 set -euo pipefail
 
-REPO="ImUpXuu/SIWX"
+REPO="245678000000/stories-in-wx"
 RAW="https://raw.gh.1s.fan/${REPO}/main"
 GITHUB_RAW="https://raw.githubusercontent.com/${REPO}/main"
 DIR="$(cd "$(dirname "$0")/.." && pwd)"

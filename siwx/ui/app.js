@@ -12,7 +12,7 @@
   const PAGES_BUILTIN = ['chat', 'sns', 'fav', 'stats', 'ai', 'daily', 'export', 'backup', 'cloud', 'mcp', 'logs', 'settings'];
   // 静态资源缓存戳（同时作为页面模块的 ?v=）。改了 ui/ 下的 js/css 就 +1，
   // 并同步 siwx/ui/index.html 的 /common.js?v= 与 /app.js?v=（tests/test_version_sync.py 断言两者一致）。
-  const UI_VERSION = '2026120810';
+  const UI_VERSION = '2026120811';
   // 免责声明条款版本：条款有实质更新时改此值，控制台会要求重新确认
   const DISCLAIMER_VERSION = '20260925';
 
@@ -875,10 +875,154 @@
     if (pop && !pop.hidden && pop._close) closeAccPop();
     else openAccPop();
   });
+  /* ── 全局自动检查更新（后台静默状态消费 + 侧边栏徽标 + 右上角轻浮卡） ── */
+  let latestUpdateState = null;
+  let updateBannerBound = false;
+
+  function updateDismissKey(ver) {
+    return `siwx-upd-dismissed-${ver || ''}`;
+  }
+
+  function applyUpdateBadge(st, allowPopup = false) {
+    if (!st || typeof st !== 'object') return;
+    latestUpdateState = st;
+    const notify = !!(st.should_notify && st.remote && st.remote.version);
+    const rv = notify ? String(st.remote.version) : '';
+
+    const navDot = document.getElementById('nav-settings-dot');
+    if (navDot) navDot.hidden = !notify;
+
+    const sideBtn = document.getElementById('side-update');
+    const sideTxt = document.getElementById('side-update-txt');
+    if (sideBtn) {
+      sideBtn.hidden = !notify;
+      if (notify) {
+        if (sideTxt) sideTxt.textContent = `发现新版本 v${rv}`;
+        sideBtn.title = `当前 v${st.current} -> 最新 v${rv}，点击前往设置页更新`;
+      }
+    }
+
+    const banner = document.getElementById('sx-update-banner');
+    if (!banner) return;
+    if (!notify) {
+      banner.hidden = true;
+      return;
+    }
+    if (!allowPopup) return;
+    if (sessionStorage.getItem(updateDismissKey(rv)) === '1') return;
+
+    const verEl = document.getElementById('sx-upd-ver');
+    const notesEl = document.getElementById('sx-upd-notes');
+    const priBtn = document.getElementById('sx-upd-primary');
+    if (verEl) verEl.textContent = `发现新版本 v${rv}`;
+    if (notesEl) {
+      const summary = String(st.remote.notes || '').trim();
+      notesEl.textContent = summary || `当前版本 v${st.current}，已发布 v${rv} 可供升级。`;
+    }
+    if (priBtn) {
+      priBtn.disabled = false;
+      priBtn.textContent = st.update_available ? `立即更新 v${rv}` : '查看发布页';
+    }
+    banner.hidden = false;
+  }
+
+  function bindUpdateControls() {
+    if (updateBannerBound) return;
+    updateBannerBound = true;
+    const sideBtn = document.getElementById('side-update');
+    sideBtn?.addEventListener('click', () => {
+      location.hash = '#/settings';
+    });
+    const banner = document.getElementById('sx-update-banner');
+    document.getElementById('sx-upd-close')?.addEventListener('click', () => {
+      const rv = latestUpdateState?.remote?.version || '';
+      if (rv) sessionStorage.setItem(updateDismissKey(rv), '1');
+      if (banner) banner.hidden = true;
+    });
+    document.getElementById('sx-upd-detail')?.addEventListener('click', () => {
+      const rv = latestUpdateState?.remote?.version || '';
+      if (rv) sessionStorage.setItem(updateDismissKey(rv), '1');
+      if (banner) banner.hidden = true;
+      location.hash = '#/settings';
+    });
+    document.getElementById('sx-upd-ignore')?.addEventListener('click', async () => {
+      const rv = latestUpdateState?.remote?.version || '';
+      if (!rv) return;
+      try {
+        const st = await SX.fetchJSON('/api/update/config', {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ ignored_version: rv }),
+        });
+        applyUpdateBadge(st, false);
+        SX.toast(`已跳过 v${rv} 提醒（可在设置页随时恢复）`);
+      } catch (e) {
+        SX.toast('保存失败：' + (e.message || e), true);
+      }
+    });
+    document.getElementById('sx-upd-primary')?.addEventListener('click', async () => {
+      const st = latestUpdateState;
+      if (!st || !st.remote) return;
+      if (!st.update_available) {
+        const url = st.release_url || `https://github.com/${st.repo || '245678000000/stories-in-wx'}/releases/latest`;
+        window.open(url, '_blank', 'noopener');
+        if (banner) banner.hidden = true;
+        return;
+      }
+      if (!window.confirm(`确定立即更新到 v${st.remote.version}？下载校验完成后应用将自动重启。`)) return;
+      const priBtn = document.getElementById('sx-upd-primary');
+      if (priBtn) { priBtn.disabled = true; priBtn.textContent = '下载更新中…'; }
+      try {
+        const r = await SX.fetchJSON('/api/update/do', {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: '{}',
+        });
+        if (r.ok) {
+          SX.toast(r.message || '更新已就绪，应用即将重启');
+          if (banner) banner.hidden = true;
+        } else {
+          SX.toast('更新失败：' + (r.message || '未知错误'), true);
+          if (priBtn) { priBtn.disabled = false; priBtn.textContent = `立即更新 v${st.remote.version}`; }
+        }
+      } catch (e) {
+        SX.toast('更新失败：' + (e.message || e), true);
+        if (priBtn) { priBtn.disabled = false; priBtn.textContent = `立即更新 v${st.remote.version}`; }
+      }
+    });
+  }
+
+  async function pollAutoUpdateStatus(allowPopup = true) {
+    try {
+      const st = await SX.fetchJSON('/api/update/status');
+      applyUpdateBadge(st, allowPopup);
+      return st;
+    } catch (e) {
+      return null;
+    }
+  }
+
+  function initAutoUpdateWatcher() {
+    bindUpdateControls();
+    window.SX.refreshUpdateBadge = (st) => applyUpdateBadge(st, false);
+    // 启动 2 秒读一次缓存；若后端首启后台检查刚跑完，10 秒后复查一次确保及时弹出
+    setTimeout(async () => {
+      const st = await pollAutoUpdateStatus(true);
+      if (st && st.auto_check && (!st.last_checked_at || st.checking)) {
+        setTimeout(() => pollAutoUpdateStatus(true), 8000);
+      }
+    }, 2000);
+    // 每 30 分钟轻查一次缓存，配合服务端 6 小时后台静默拉取
+    setInterval(() => {
+      if (!document.hidden) pollAutoUpdateStatus(true);
+    }, 30 * 60 * 1000);
+  }
+
   window.addEventListener('hashchange', navigate);
   ensureSideTour();
   sideStatus();
   sideJob();
+  initAutoUpdateWatcher();
   setInterval(() => { sideStatus(); sideJob(); }, 5000);
 
   /* 启动顺序：账号 → 插件菜单 → 首启向导 / 跳过续跑 / 条款更新确认 / 路由。

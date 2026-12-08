@@ -33,9 +33,9 @@ from siwx import logger as log
 from siwx import paths
 from siwx import validate
 
-RAW_BASE = "https://raw.gh.1s.fan/ImUpXuu/SIWX/main"
-GITHUB_RAW_BASE = "https://raw.githubusercontent.com/ImUpXuu/SIWX/main"
-GITHUB_REPO = "ImUpXuu/SIWX"
+GITHUB_REPO = "245678000000/stories-in-wx"
+RAW_BASE = f"https://raw.gh.1s.fan/{GITHUB_REPO}/main"
+GITHUB_RAW_BASE = f"https://raw.githubusercontent.com/{GITHUB_REPO}/main"
 VERSION_URLS = [f"{RAW_BASE}/version.json", f"{GITHUB_RAW_BASE}/version.json"]
 TIMEOUT = 10
 DOWNLOAD_TIMEOUT = 300
@@ -574,7 +574,239 @@ def _schedule_exit(delay: float = 2.0) -> None:
     threading.Timer(delay, os._exit, args=(0,)).start()
 
 
-# ── 后台检查 ───────────────────────────────────────────────────
+# ── 后台定时静默检查与持久化状态 ─────────────────────────────
+
+_UPDATE_LOCK = threading.Lock()
+_UPDATE_WAKE = threading.Event()
+_SCHEDULER_STARTED = False
+_CHECKING = False
+_DEFAULT_AUTO_CONFIG = {
+    "auto_check": True,
+    "interval_hours": 6,        # 0=每次启动检查；1~168=按小时间隔静默复查
+    "ignored_version": "",
+    "last_checked_at": 0,
+    "last_ok": None,
+    "last_error": "",
+    "remote": None,
+}
+
+
+def release_url_for(version: str = "") -> str:
+    """返回指定版本（或最新 Release）的 GitHub 发布页地址。"""
+    v = (version or "").strip().lstrip("v")
+    if v and valid_version(v):
+        return f"https://github.com/{GITHUB_REPO}/releases/tag/v{v}"
+    return f"https://github.com/{GITHUB_REPO}/releases/latest"
+
+
+def _update_cfg_path() -> Path:
+    return paths.data_dir() / "auto_update.json"
+
+
+def _normalize_interval_hours(val) -> int:
+    try:
+        n = int(val)
+    except (TypeError, ValueError):
+        return 6
+    if n <= 0:
+        return 0
+    return max(1, min(n, 168))
+
+
+def load_update_config() -> dict:
+    """读取自动更新偏好与最近一次检查缓存。"""
+    cfg = dict(_DEFAULT_AUTO_CONFIG)
+    p = _update_cfg_path()
+    try:
+        if p.is_file():
+            raw = json.loads(p.read_text(encoding="utf-8"))
+            if isinstance(raw, dict):
+                if "auto_check" in raw:
+                    cfg["auto_check"] = bool(raw["auto_check"])
+                if "interval_hours" in raw:
+                    cfg["interval_hours"] = _normalize_interval_hours(raw["interval_hours"])
+                if isinstance(raw.get("ignored_version"), str):
+                    iv = raw["ignored_version"].strip().lstrip("v")
+                    cfg["ignored_version"] = iv if valid_version(iv) else ""
+                if isinstance(raw.get("last_checked_at"), (int, float)):
+                    cfg["last_checked_at"] = max(0, int(raw["last_checked_at"]))
+                if raw.get("last_ok") in (True, False, None):
+                    cfg["last_ok"] = raw["last_ok"]
+                if isinstance(raw.get("last_error"), str):
+                    cfg["last_error"] = raw["last_error"][:300]
+                rem = raw.get("remote")
+                if (
+                    isinstance(rem, dict)
+                    and valid_version(rem.get("version"))
+                    and _manifest_download_urls_ok(rem)
+                ):
+                    cfg["remote"] = rem
+    except Exception as e:
+        log.warn("update", f"读取 auto_update.json 失败，使用默认设置: {e}")
+    return cfg
+
+
+def _write_update_config(cfg: dict) -> None:
+    p = _update_cfg_path()
+    p.parent.mkdir(parents=True, exist_ok=True)
+    tmp = p.with_suffix(".json.tmp")
+    tmp.write_text(json.dumps(cfg, ensure_ascii=False, indent=2), encoding="utf-8")
+    os.replace(tmp, p)
+
+
+def _build_status_payload(
+    cfg: dict,
+    *,
+    cur_override: str | None = None,
+    has_override: bool | None = None,
+    remote_override: dict | None = None,
+) -> dict:
+    cur = cur_override if cur_override is not None else current_version()
+    remote = remote_override if remote_override is not None else cfg.get("remote")
+    if has_override is not None:
+        has = bool(has_override)
+    else:
+        has = False
+        if isinstance(remote, dict) and valid_version(remote.get("version")):
+            has = _version_tuple(remote["version"]) > _version_tuple(cur)
+    remote_ver = (remote.get("version") or "") if isinstance(remote, dict) else ""
+    ignored = cfg.get("ignored_version") or ""
+    is_ignored = bool(has and remote_ver and ignored == remote_ver)
+    frozen = is_frozen()
+    return {
+        "has_update": has,
+        "should_notify": bool(has and not is_ignored),
+        "is_ignored": is_ignored,
+        "current": cur,
+        "remote": remote if isinstance(remote, dict) else None,
+        "frozen": frozen,
+        "platform": system_platform(),
+        "update_available": bool(has and frozen),
+        "repo": GITHUB_REPO,
+        "release_url": release_url_for(remote_ver if has else cur),
+        "auto_check": bool(cfg.get("auto_check", True)),
+        "interval_hours": _normalize_interval_hours(cfg.get("interval_hours", 6)),
+        "ignored_version": ignored,
+        "last_checked_at": int(cfg.get("last_checked_at") or 0),
+        "last_ok": cfg.get("last_ok"),
+        "last_error": cfg.get("last_error") or "",
+        "checking": bool(_CHECKING),
+    }
+
+
+def get_cached_status() -> dict:
+    """无网络延迟读取当前自动更新配置与最近一次检查结果。"""
+    with _UPDATE_LOCK:
+        cfg = load_update_config()
+        return _build_status_payload(cfg)
+
+
+def save_update_config(patch: dict) -> dict:
+    """更新自动检查开关、检查周期或忽略版本号，并返回最新状态快照。"""
+    with _UPDATE_LOCK:
+        cfg = load_update_config()
+        if "auto_check" in (patch or {}):
+            cfg["auto_check"] = bool(patch["auto_check"])
+        if "interval_hours" in (patch or {}):
+            cfg["interval_hours"] = _normalize_interval_hours(patch["interval_hours"])
+        if "ignored_version" in (patch or {}):
+            raw_iv = str(patch.get("ignored_version") or "").strip().lstrip("v")
+            cfg["ignored_version"] = raw_iv if valid_version(raw_iv) else ""
+        _write_update_config(cfg)
+        payload = _build_status_payload(cfg)
+    _UPDATE_WAKE.set()
+    return payload
+
+
+def check_now(source: str = "manual", checker=None) -> dict:
+    """执行一次远程版本检查并刷新本地缓存与时间戳。"""
+    global _CHECKING
+    with _UPDATE_LOCK:
+        if _CHECKING:
+            return _build_status_payload(load_update_config())
+        _CHECKING = True
+
+    try:
+        fn = checker or has_update
+        has, remote, cur = fn()
+        now = int(time.time())
+        with _UPDATE_LOCK:
+            cfg = load_update_config()
+            cfg["last_checked_at"] = now
+            if remote is not None:
+                has_urls = isinstance(remote, dict) and bool(remote.get("assets") or remote.get("sha256"))
+                if has_urls and valid_version(remote.get("version")) and _manifest_download_urls_ok(remote):
+                    cfg["remote"] = remote
+                cfg["last_ok"] = True
+                cfg["last_error"] = ""
+            else:
+                cfg["last_ok"] = False
+                cfg["last_error"] = "无法连接到更新源，请检查网络后重试"
+            _write_update_config(cfg)
+            _CHECKING = False
+            payload = _build_status_payload(
+                cfg,
+                cur_override=cur,
+                has_override=has,
+                remote_override=remote,
+            )
+
+        if has and remote:
+            log.info(
+                "update",
+                f"[{source}] 发现新版本 v{remote.get('version')}（当前 v{cur}）",
+            )
+        elif remote:
+            log.detailed("update", f"[{source}] 版本检查完成：当前已是最新 v{cur}")
+        else:
+            log.detailed("update", f"[{source}] 版本检查未获取到远程清单")
+        return payload
+    finally:
+        with _UPDATE_LOCK:
+            _CHECKING = False
+
+
+def start_update_scheduler(initial_delay: float = 6.0) -> None:
+    """启动后台自动检查更新守护线程（幂等）。
+
+    启动延迟数秒后按偏好做一次静默检查，此后按 interval_hours 定时复查，
+    全程不阻塞主启动流程；发现新版本后由前端全局壳层轻提醒。
+    """
+    global _SCHEDULER_STARTED
+    with _UPDATE_LOCK:
+        if _SCHEDULER_STARTED:
+            return
+        _SCHEDULER_STARTED = True
+
+    def _loop():
+        # 启动后先静待应用完全就绪再做首次检查
+        _UPDATE_WAKE.wait(max(0.5, float(initial_delay)))
+        _UPDATE_WAKE.clear()
+        startup_done = False
+
+        while True:
+            try:
+                cfg = load_update_config()
+                if cfg.get("auto_check", True):
+                    hours = _normalize_interval_hours(cfg.get("interval_hours", 6))
+                    last_ts = int(cfg.get("last_checked_at") or 0)
+                    now = int(time.time())
+                    due = (
+                        (not startup_done and hours == 0)
+                        or last_ts == 0
+                        or (hours > 0 and (now - last_ts) >= hours * 3600)
+                    )
+                    if due:
+                        check_now(source="auto" if startup_done else "startup")
+                startup_done = True
+            except Exception as e:
+                log.detailed("update", f"后台自动检查更新异常: {type(e).__name__}: {e}")
+            # 每 15 分钟唤醒核对一次周期，或收到配置变更立即唤醒
+            _UPDATE_WAKE.wait(900)
+            _UPDATE_WAKE.clear()
+
+    threading.Thread(target=_loop, name="siwx-auto-update", daemon=True).start()
+
 
 def check_in_background(callback):
     """后台线程检查更新。callback(has_update, remote, current)。"""
