@@ -1,7 +1,7 @@
 {
   "version": "5.12.1",
-  "date": "2026-12-09 10:15:00",
-  "notes": "v5.12.1: 通讯录自动区分「我删对方」与「对方删我/拉黑」+ 新增「被删/拒收」分类（一键定位当年原消息与恢复状态判别）+ 实时捕获近期被删拒收 + macOS 安装包换装翠绿气泡星星应用图标",
+  "date": "2026-12-09 02:20:22",
+  "notes": "v5.12.1: 通讯录自动区分「我删对方」与「对方删我/拉黑」+ 新增「被删/拒收」分类（一键定位当年原消息与恢复状态判别）+ 实时捕获近期被删拒收 + macOS DMG 换装翠绿气泡星星应用图标",
   "assets": {
     "windows": "https://github.com/245678000000/stories-in-wx/releases/download/v5.12.1/stories-in-wx-v5.12.1-windows-x64.exe",
     "macos_dmg": "https://github.com/245678000000/stories-in-wx/releases/download/v5.12.1/stories-in-wx-v5.12.1-macos.dmg"
