@@ -37,7 +37,8 @@ def contacts_changes():
         limit = 150
     try:
         from siwx import watch_history
-        events = watch_history.list_contact_events(account, limit=limit)
+        res = watch_history.list_contact_events(account, limit=limit)
+        events = res.get("items") if isinstance(res, dict) else (res or [])
     except Exception as e:
         return jsonify({"ok": False, "error": f"读取变动记录失败：{e}", "events": []}), 500
     return jsonify({"ok": True, "total": len(events), "events": events})

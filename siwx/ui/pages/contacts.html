@@ -38,6 +38,11 @@
         <span class="ct-cat-name">黑名单</span>
         <span class="ct-cat-num" id="ct-cnt-blacklist">0</span>
       </button>
+      <button type="button" class="ct-cat ct-cat-span ct-cat-peer" data-tab="peer_removed" role="tab" aria-selected="false" title="从本地聊天系统提示中识别曾触发「开启了朋友验证（对方删我）」或「被对方拒收（拉黑）」的联系人">
+        <span class="ct-cat-ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M12 9v4m0 4h.01"/><path d="M10.3 3.9L1.8 18a2 2 0 0 0 1.7 3h17a2 2 0 0 0 1.7-3L13.7 3.9a2 2 0 0 0-3.4 0z"/></svg></span>
+        <span class="ct-cat-name">被删 / 拒收（对方删我）</span>
+        <span class="ct-cat-num" id="ct-cnt-peer_removed">0</span>
+      </button>
     </div>
 
     <div class="ct-side-tools">
@@ -64,7 +69,11 @@
     </header>
 
     <div class="ct-former-tip hidden" id="ct-former-tip">
-      <b>找回说明：</b>以下联系人已不在你当前好友列表中，但本地微信库仍保留了他们的删除标记、历史私聊、朋友圈或当年备注。你可以直接<strong>复制微信号</strong>去微信搜索加回；若对方未设置微信号，可通过下方标出的<strong>共同群聊</strong>进群点头像重新添加，也可直接点「看聊天」回顾当年记录。
+      <b>找回与方向说明：</b>以下联系人已不在当前好友列表中。微信仅在你<strong>主动删除对方</strong>时才会将其从本地通讯录移除；若同时检测到聊天库里的朋友验证/拒收记录，卡片会特别标出<strong>「对方曾删过你」</strong>。可复制微信号或通过<strong>共同群聊</strong>点头像加回。
+    </div>
+
+    <div class="ct-peer-tip hidden" id="ct-peer-tip">
+      <b>识别说明（纯只读零封号风险）：</b>以下联系人均在本地私聊中留有微信原生系统提示（<strong>「开启了朋友验证」</strong>=对方删了你，或<strong>「被对方拒收」</strong>=对方拉黑你）。系统已自动核查后续聊天，明确区分<strong>「至今仍单向被删」</strong>与<strong>「曾被删但后已重新加回」</strong>。未发过消息的静默单删微信不会推通知，今后一旦触发会自动记入左侧「好友变动记录」。
     </div>
 
     <div id="ct-list" class="ct-list">

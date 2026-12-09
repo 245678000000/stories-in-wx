@@ -6,14 +6,19 @@ const TAB_INFO = {
   groups: { title: '群聊', desc: '本地通讯录中的所有微信群聊（附成员人数与历史消息数）' },
   official: { title: '公众号', desc: '本地通讯录中的订阅号 / 公众号' },
   service: { title: '服务号', desc: '本地通讯录中的微信服务号' },
-  former: { title: '曾经的好友', desc: '已不在好友列表，但本地仍留有删除标记、私聊记录、朋友圈、备注或共同群聊线索的历史好友' },
+  former: { title: '曾经的好友', desc: '已不在好友列表的历史好友（自动区分「我删除了对方」与「对方曾删过我」，附微信号与共同群聊找回线索）' },
+  peer_removed: { title: '被删 / 拒收（对方删我）', desc: '基于本地私聊系统提示精准识别曾触发「开启了朋友验证」或「被对方拒收」的联系人，按是否仍被删与时间排序' },
   blacklist: { title: '黑名单', desc: '本地通讯录中标记为黑名单的联系人' },
-  changes: { title: '好友变动记录', desc: '软件运行期间后台只读留痕捕获的新增好友、移除好友、改备注与群成员变动记录' },
+  changes: { title: '好友变动记录', desc: '软件运行期间后台只读留痕捕获的新增好友、移除好友、近期被删/拒收、改备注与群成员变动记录' },
 };
 
 const CHANGE_LABELS = {
+  added: '➕ 新增好友',
   friend_added: '➕ 新增好友',
-  friend_removed: '🗑 好友移除',
+  removed: '🗑 移出通讯录',
+  friend_removed: '🗑 移出通讯录',
+  peer_deleted_me: '⚠️ 对方疑似删了我',
+  peer_blocked_me: '🚫 消息被对方拒收',
   remark_changed: '✏️ 修改备注',
   nick_changed: '🏷 昵称变更',
   room_members_changed: '👥 群成员变动',
@@ -41,6 +46,7 @@ function updateTabUI() {
   if (el('ct-title')) el('ct-title').textContent = info.title;
   if (el('ct-sub')) el('ct-sub').textContent = info.desc;
   el('ct-former-tip')?.classList.toggle('hidden', curTab !== 'former');
+  el('ct-peer-tip')?.classList.toggle('hidden', curTab !== 'peer_removed');
   document.querySelectorAll('.ct-exp-btn').forEach(b => {
     b.disabled = (curTab === 'changes');
   });
@@ -48,7 +54,7 @@ function updateTabUI() {
 
 function updateCounts(counts, changesCount) {
   if (!counts) return;
-  for (const k of ['friends', 'groups', 'official', 'service', 'former', 'blacklist']) {
+  for (const k of ['friends', 'groups', 'official', 'service', 'former', 'peer_removed', 'blacklist']) {
     const node = el(`ct-cnt-${k}`);
     if (node) node.textContent = String(counts[k] || 0);
   }
@@ -71,6 +77,27 @@ function renderCard(it) {
   if (it.category === 'friends') pillCls += ' ct-pill--friend';
   else if (it.category === 'former') pillCls += ' ct-pill--former';
   else if (it.category === 'blacklist') pillCls += ' ct-pill--black';
+  else if (it.category === 'peer_removed') {
+    pillCls += (it.anomaly && it.anomaly.recovered) ? ' ct-pill--recovered' : ' ct-pill--black';
+  }
+
+  // 删除方向徽章（在「曾经的好友」和「好友」卡片上直观区隔「我删对方」vs「对方曾删我」）
+  let dirPill = '';
+  if (it.category !== 'peer_removed' && it.delete_direction_label) {
+    let dCls = 'ct-pill ct-pill--self-del';
+    let icon = '✂️ ';
+    if (it.delete_direction === 'peer_deleted_me' || it.delete_direction === 'peer_blocked_me') {
+      dCls = 'ct-pill ct-pill--black';
+      icon = '⚠️ ';
+    } else if (it.delete_direction === 'peer_removed_recovered') {
+      dCls = 'ct-pill ct-pill--recovered';
+      icon = '✓ ';
+    } else if (it.delete_direction === 'i_blocked_peer') {
+      dCls = 'ct-pill ct-pill--black';
+      icon = '🚫 ';
+    }
+    dirPill = `<span class="${dCls}">${icon}${esc(it.delete_direction_label)}</span>`;
+  }
 
   const aliasHtml = it.alias
     ? `<span>微信号：<code class="ct-alias">${esc(it.alias)}</code></span>`
@@ -83,7 +110,7 @@ function renderCard(it) {
   if (it.category === 'groups' && it.member_count) {
     tags.push(`<span class="ct-tag">👥 ${it.member_count} 位成员</span>`);
   }
-  if (it.category === 'former' || it.category === 'blacklist') {
+  if (it.category === 'former' || it.category === 'blacklist' || it.category === 'peer_removed') {
     for (const r of (it.reasons || [])) {
       tags.push(`<span class="ct-tag">${esc(r)}</span>`);
     }
@@ -117,6 +144,7 @@ function renderCard(it) {
   const copyLabel = it.alias ? '复制微信号' : '复制 ID';
   const showChatBtn = it.has_chat || it.dm_count > 0 || it.category === 'friends' || it.category === 'groups';
   const showSnsBtn = it.sns_count > 0;
+  const anomalyTs = (it.anomaly && it.anomaly.event_ts) ? Number(it.anomaly.event_ts) : 0;
 
   return `<article class="ct-card">` +
     `<span class="ct-ava"><span>${esc(initial)}</span>${avaImg}</span>` +
@@ -125,6 +153,7 @@ function renderCard(it) {
         `<span class="ct-name">${esc(disp)}</span>` +
         subNick +
         `<span class="${pillCls}">${esc(it.category_label || '')}</span>` +
+        dirPill +
       `</div>` +
       ((aliasHtml || wxidHtml) ? `<div class="ct-id-row">${aliasHtml}${wxidHtml}</div>` : '') +
       (tags.length ? `<div class="ct-tags">${tags.join('')}</div>` : '') +
@@ -132,8 +161,9 @@ function renderCard(it) {
     `</div>` +
     `<div class="ct-ops">` +
       `<div class="ct-op-row">` +
-        (copyVal ? `<button type="button" class="ct-op-btn${it.category === 'former' ? ' primary' : ''}" data-copy="${esc(copyVal)}" data-copy-lbl="${esc(copyLabel)}">${copyLabel}</button>` : '') +
-        (showChatBtn ? `<button type="button" class="ct-op-btn" data-jump-chat="${esc(it.username)}" data-jump-name="${esc(disp)}">看聊天</button>` : '') +
+        (anomalyTs ? `<button type="button" class="ct-op-btn primary" data-jump-chat="${esc(it.username)}" data-jump-name="${esc(disp)}" data-jump-ts="${anomalyTs}" title="直接定位到触发朋友验证/拒收的那条记录">定位当时现场</button>` : '') +
+        (copyVal ? `<button type="button" class="ct-op-btn${(!anomalyTs && it.category === 'former') ? ' primary' : ''}" data-copy="${esc(copyVal)}" data-copy-lbl="${esc(copyLabel)}">${copyLabel}</button>` : '') +
+        (showChatBtn && !anomalyTs ? `<button type="button" class="ct-op-btn" data-jump-chat="${esc(it.username)}" data-jump-name="${esc(disp)}">看聊天</button>` : '') +
         (showSnsBtn ? `<button type="button" class="ct-op-btn" data-jump-sns="${esc(it.username)}">看朋友圈</button>` : '') +
       `</div>` +
     `</div>` +
@@ -155,12 +185,15 @@ async function loadChanges() {
       return;
     }
     el('ct-list').innerHTML = evs.map(ev => {
-      const lbl = CHANGE_LABELS[ev.event_type] || ev.event_type || '变动';
+      const k = ev.kind || ev.event_type || '';
+      const lbl = CHANGE_LABELS[k] || k || '变动';
       const who = ev.display || ev.username || '';
       const detail = ev.detail || '';
-      const tm = ev.detected_at ? fmtTs(ev.detected_at) : '';
+      const tVal = ev.ts || ev.detected_at || 0;
+      const tm = tVal ? fmtTs(tVal) : '';
+      const isAlert = k === 'peer_deleted_me' || k === 'peer_blocked_me';
       return `<article class="ct-ev-card">` +
-        `<span class="ct-pill">${esc(lbl)}</span>` +
+        `<span class="ct-pill${isAlert ? ' ct-pill--black' : ''}">${esc(lbl)}</span>` +
         `<div><b>${esc(who)}</b>${detail ? `<div class="ct-subname">${esc(detail)}</div>` : ''}</div>` +
         `<span class="ct-ev-time">${esc(tm)}</span>` +
       `</article>`;
@@ -262,8 +295,9 @@ export async function init() {
     if (chatBtn) {
       const chat = chatBtn.dataset.jumpChat || '';
       const display = chatBtn.dataset.jumpName || chat;
+      const ts = Number(chatBtn.dataset.jumpTs || 0) || 0;
       if (chat) {
-        sessionStorage.setItem('siwx-chat-jump', JSON.stringify({ chat, display, ts: 0 }));
+        sessionStorage.setItem('siwx-chat-jump', JSON.stringify({ chat, display, ts }));
         go('chat');
       }
       return;

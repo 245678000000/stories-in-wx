@@ -489,8 +489,97 @@ def list_contact_events(account: str, limit: int = 120) -> dict[str, Any]:
     return {"baseline_count": baseline, "items": items}
 
 
+def scan_recent_peer_anomalies(account: str) -> int:
+    """增量扫描近期私聊系统提示，捕获新出现的「对方删除了我 / 被对方拒收」并写入变动时间轴。"""
+    if not validate.valid_account(account):
+        return 0
+    acc = validate.account_dir(account, must_exist=True)
+    if acc is None:
+        return 0
+    msg_dir = acc / "message"
+    if not msg_dir.is_dir():
+        return 0
+
+    import contextlib as _ctx
+    names: dict[str, str] = {}
+    md5_to_user: dict[str, str] = {}
+    cdb = acc / "contact" / "contact.db"
+    if cdb.is_file():
+        try:
+            with _ctx.closing(sqlite3.connect(f"file:{cdb}?mode=ro", uri=True)) as c:
+                for un, remark, nick, alias in c.execute(
+                    "SELECT username, remark, nick_name, alias FROM contact"
+                ):
+                    u = (un or "").strip()
+                    if not u or u.endswith("@chatroom") or u.startswith("gh_"):
+                        continue
+                    disp = next((v.strip() for v in (remark, nick, alias) if v and v.strip() and v.strip() != u), u)
+                    names[u] = disp
+                    md5_to_user["Msg_" + hashlib.md5(u.encode("utf-8")).hexdigest()] = u
+        except sqlite3.Error:
+            pass
+    if not md5_to_user:
+        return 0
+
+    cutoff = int(time.time()) - _SEEN_SCAN_WINDOW
+    found: list[tuple[int, str, str, str, str]] = []
+    for dbp in sorted(msg_dir.glob("message_*.db")):
+        try:
+            with _ctx.closing(sqlite3.connect(f"file:{dbp}?mode=ro", uri=True)) as conn:
+                for (tn,) in conn.execute(
+                    "SELECT name FROM sqlite_master WHERE type='table' AND name LIKE 'Msg_%'"
+                ):
+                    un = md5_to_user.get(tn)
+                    if not un:
+                        continue
+                    try:
+                        rows = conn.execute(
+                            f'SELECT create_time, message_content FROM "{tn}" '
+                            f'WHERE local_type = 10000 AND create_time >= ?',
+                            (cutoff,),
+                        ).fetchall()
+                    except sqlite3.Error:
+                        continue
+                    for ct, mc in rows:
+                        if not mc:
+                            continue
+                        s = mc.decode("utf-8", "ignore") if isinstance(mc, bytes) else str(mc)
+                        ts_i = int(ct or 0)
+                        if "开启了朋友验证" in s or "你还不是他（她）朋友" in s or "你还不是他(她)朋友" in s:
+                            found.append((ts_i, "peer_deleted_me", un, names.get(un, un), "发消息触发朋友验证（疑似对方已将你删除）"))
+                        elif "被对方拒收" in s or "对方拒收了" in s:
+                            found.append((ts_i, "peer_blocked_me", un, names.get(un, un), "消息被对方拒收（疑似对方已将你拉黑）"))
+        except sqlite3.Error:
+            continue
+
+    if not found:
+        return 0
+
+    dbp = _contact_db_path(account)
+    added = 0
+    with _LOCK:
+        with _ctx.closing(sqlite3.connect(dbp)) as wconn:
+            _init_contact_db(wconn)
+            for ts_i, kind, un, disp, detail in found:
+                exists = wconn.execute(
+                    "SELECT 1 FROM contact_events WHERE kind=? AND username=? AND ABS(ts - ?) <= 60 LIMIT 1",
+                    (kind, un, ts_i),
+                ).fetchone()
+                if not exists:
+                    wconn.execute(
+                        "INSERT INTO contact_events (ts, kind, username, display, detail) VALUES (?, ?, ?, ?, ?)",
+                        (ts_i, kind, un, disp, detail),
+                    )
+                    added += 1
+            if added:
+                wconn.commit()
+    if added:
+        _slog.info("watch", f"新捕获 {added} 条对方删我/拒收关系异常记录 (account={account})")
+    return added
+
+
 def on_sync_updated(account: str, changed_rels: list[str]) -> None:
-    """供 live_sync 在增量解密完成后静默调用：按需刷新防撤回与联系人快照。"""
+    """供 live_sync 在增量解密完成后静默调用：按需刷新防撤回、联系人快照与近期被删拒收提示。"""
     if not changed_rels:
         return
     norms = [str(r).replace("\\", "/").lower() for r in changed_rels]
@@ -501,6 +590,10 @@ def on_sync_updated(account: str, changed_rels: list[str]) -> None:
             scan_recent_for_revokes(account)
         except Exception as e:
             _slog.detailed("watch", f"防撤回扫描异常: {e}")
+        try:
+            scan_recent_peer_anomalies(account)
+        except Exception as e:
+            _slog.detailed("watch", f"被删/拒收监测异常: {e}")
     if need_contact:
         try:
             check_contact_changes(account)

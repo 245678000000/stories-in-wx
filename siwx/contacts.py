@@ -46,6 +46,7 @@ TAB_LABELS = {
     "official": "公众号",
     "service": "服务号",
     "former": "曾经的好友",
+    "peer_removed": "被删 / 拒收",
     "blacklist": "黑名单",
 }
 
@@ -115,6 +116,132 @@ def _scan_session_last_ts(acc: Path) -> dict[str, int]:
     except sqlite3.Error:
         pass
     return out
+
+
+def _scan_peer_anomaly_events(
+    acc: Path,
+    account: str,
+    table_dbs: dict[str, list[Path]],
+    private_table_map: dict[str, str],
+) -> dict[str, dict[str, Any]]:
+    """跨全部 message_*.db 扫描私聊系统提示（local_type=10000），精准识别「对方删了我 / 拉黑了我」。
+
+    跨分片规则：
+    - 仅扫描私聊表（private_table_map 已排除群聊、公众号、系统号），彻底杜绝群内转发误报；
+    - 汇总全部分片上的最近一次「开启了朋友验证 / 被对方拒收」时间戳，以及最近一次「重新加回好友」
+      或「之后对方主动发来非系统消息」的时间戳，准确区分「目前仍单向被删」与「曾被删但已恢复」。
+    """
+    if not private_table_map:
+        return {}
+
+    owners = _clean_owner_aliases(account)
+    by_db: dict[Path, list[str]] = {}
+    for tn in private_table_map:
+        for dbp in table_dbs.get(tn, ()):
+            by_db.setdefault(dbp, []).append(tn)
+
+    # 先按表名跨分片汇总系统提示时间戳
+    raw_events: dict[str, dict[str, int]] = {}
+    db_owner_ids: dict[Path, set[int]] = {}
+
+    for dbp, tables in by_db.items():
+        try:
+            with contextlib.closing(sqlite3.connect(f"file:{dbp}?mode=ro", uri=True)) as conn:
+                oids: set[int] = set()
+                try:
+                    for rid, un in conn.execute("SELECT rowid, user_name FROM Name2Id"):
+                        if un in owners:
+                            oids.add(int(rid))
+                except sqlite3.Error:
+                    pass
+                db_owner_ids[dbp] = oids
+
+                for tn in tables:
+                    try:
+                        rows = conn.execute(
+                            f'SELECT create_time, message_content FROM "{tn}" WHERE local_type = 10000'
+                        ).fetchall()
+                    except sqlite3.Error:
+                        continue
+                    if not rows:
+                        continue
+                    del_ts = blk_ts = readd_ts = 0
+                    for ct, mc in rows:
+                        if not mc:
+                            continue
+                        s = mc.decode("utf-8", "ignore") if isinstance(mc, bytes) else str(mc)
+                        ts_i = int(ct or 0)
+                        if "开启了朋友验证" in s or "你还不是他（她）朋友" in s or "你还不是他(她)朋友" in s:
+                            if ts_i > del_ts:
+                                del_ts = ts_i
+                        elif "被对方拒收" in s or "对方拒收了" in s:
+                            if ts_i > blk_ts:
+                                blk_ts = ts_i
+                        elif "现在可以开始聊天了" in s or "通过了你的朋友验证" in s or "你已添加了" in s:
+                            if ts_i > readd_ts:
+                                readd_ts = ts_i
+                    if del_ts or blk_ts or readd_ts:
+                        cur = raw_events.setdefault(tn, {"del_ts": 0, "blk_ts": 0, "readd_ts": 0})
+                        if del_ts > cur["del_ts"]:
+                            cur["del_ts"] = del_ts
+                        if blk_ts > cur["blk_ts"]:
+                            cur["blk_ts"] = blk_ts
+                        if readd_ts > cur["readd_ts"]:
+                            cur["readd_ts"] = readd_ts
+        except sqlite3.Error:
+            continue
+
+    # 仅对确实命中过「被删/被拒收」的少量私聊表，跨全部分片核查后续是否收到过对方回复
+    hit_tables = {tn: ev for tn, ev in raw_events.items() if ev["del_ts"] or ev["blk_ts"]}
+    if not hit_tables:
+        return {}
+
+    peer_reply_ts: dict[str, int] = {}
+    check_by_db: dict[Path, list[tuple[str, int]]] = {}
+    for tn, ev in hit_tables.items():
+        ev_ts = max(ev["del_ts"], ev["blk_ts"])
+        for dbp in table_dbs.get(tn, ()):
+            check_by_db.setdefault(dbp, []).append((tn, ev_ts))
+
+    for dbp, pairs in check_by_db.items():
+        oids = db_owner_ids.get(dbp, set())
+        try:
+            with contextlib.closing(sqlite3.connect(f"file:{dbp}?mode=ro", uri=True)) as conn:
+                for tn, ev_ts in pairs:
+                    try:
+                        for ct, rsid in conn.execute(
+                            f'SELECT create_time, real_sender_id FROM "{tn}" '
+                            f'WHERE create_time > ? AND local_type != 10000 ORDER BY create_time DESC LIMIT 40',
+                            (ev_ts,),
+                        ):
+                            if int(rsid or 0) not in oids:
+                                t_i = int(ct or 0)
+                                if t_i > peer_reply_ts.get(tn, 0):
+                                    peer_reply_ts[tn] = t_i
+                                break
+                    except sqlite3.Error:
+                        continue
+        except sqlite3.Error:
+            continue
+
+    result: dict[str, dict[str, Any]] = {}
+    for tn, ev in hit_tables.items():
+        un = private_table_map[tn]
+        del_ts = ev["del_ts"]
+        blk_ts = ev["blk_ts"]
+        ev_ts = max(del_ts, blk_ts)
+        kind = "blocked" if blk_ts > del_ts else "deleted"
+        readd_ts = max(ev["readd_ts"], peer_reply_ts.get(tn, 0))
+        recovered = readd_ts > ev_ts
+        result[un] = {
+            "kind": kind,
+            "event_ts": ev_ts,
+            "event_text": _fmt_ts(ev_ts),
+            "recovered": recovered,
+            "recovered_ts": readd_ts if recovered else 0,
+            "recovered_text": _fmt_ts(readd_ts) if recovered else "",
+        }
+    return result
 
 
 def _query_exact_dm_stats(table_dbs: dict[str, list[Path]], target_tables: set[str]) -> dict[str, tuple[int, int]]:
@@ -190,9 +317,13 @@ def _load_removed_from_watch(account: str) -> dict[str, dict[str, Any]]:
     out: dict[str, dict[str, Any]] = {}
     try:
         from siwx import watch_history
-        events = watch_history.list_contact_events(account, limit=500)
+        res = watch_history.list_contact_events(account, limit=500)
+        events = res.get("items") if isinstance(res, dict) else (res or [])
         for ev in events:
-            if ev.get("event_type") == "friend_removed" and ev.get("username"):
+            if not isinstance(ev, dict):
+                continue
+            kind = ev.get("kind") or ev.get("event_type") or ""
+            if kind in ("removed", "friend_removed") and ev.get("username"):
                 un = str(ev["username"]).strip()
                 if un not in out:
                     out[un] = ev
@@ -297,8 +428,8 @@ def _build_directory_uncached(acc: Path, account: str) -> dict[str, Any]:
             "buckets": {k: [] for k in TAB_LABELS},
         }
 
-    # 仅对非当前好友（潜在「曾经的好友」与「黑名单」）里确实建有 Msg_<md5> 表的少量会话做精确条数统计，
-    # 避免对 300+ 大群全表 COUNT(*) 造成十余秒卡顿
+    # 构造私聊表映射（排除群聊/公众号/系统号），用于扫描「对方删了我 / 被对方拒收」铁证
+    private_table_map: dict[str, str] = {}
     exact_targets: set[str] = set()
     for row in contacts_rows:
         un = str(row[1] or "").strip()
@@ -307,13 +438,21 @@ def _build_directory_uncached(acc: Path, account: str) -> dict[str, Any]:
         lt_i, flg_i, df_i, vf_i = int(row[2] or 0), int(row[4] or 0), int(row[5] or 0), int(row[6] or 0)
         if vf_i != 0:
             continue
+        tn = "Msg_" + hashlib.md5(un.encode("utf-8")).hexdigest()
+        if tn in table_dbs:
+            private_table_map[tn] = un
         is_black = bool(flg_i & 8)
         is_active_friend = (lt_i in (1, 5)) and df_i == 0 and not is_black
-        if not is_active_friend:
-            tn = "Msg_" + hashlib.md5(un.encode("utf-8")).hexdigest()
-            if tn in table_dbs:
-                exact_targets.add(tn)
+        if not is_active_friend and tn in table_dbs:
+            exact_targets.add(tn)
     for un in removed_watch:
+        tn = "Msg_" + hashlib.md5(un.encode("utf-8")).hexdigest()
+        if tn in table_dbs:
+            private_table_map.setdefault(tn, un)
+            exact_targets.add(tn)
+
+    peer_anomalies = _scan_peer_anomaly_events(acc, account, table_dbs, private_table_map)
+    for un in peer_anomalies:
         tn = "Msg_" + hashlib.md5(un.encode("utf-8")).hexdigest()
         if tn in table_dbs:
             exact_targets.add(tn)
@@ -389,7 +528,61 @@ def _build_directory_uncached(acc: Path, account: str) -> dict[str, Any]:
             buckets[cat].append(base_item)
             continue
 
-        # 3) 黑名单（flag 第 4 位 bit3=8）
+        # 3) 附加「对方曾删我 / 拉黑拒收」交叉取证（适用于好友、曾经的好友、黑名单）
+        anomaly = peer_anomalies.get(un)
+        if anomaly:
+            cgroups_a = [
+                {"chat": g, "name": room_names.get(g) or g}
+                for g in user_common_groups.get(un, [])[:6]
+            ]
+            is_still_friend = (lt_i in (1, 5) and df_i == 0 and not bool(flg_i & 8))
+            is_blk_ev = (anomaly["kind"] == "blocked")
+            ev_date = (anomaly["event_text"] or "")[:10]
+            if anomaly["recovered"]:
+                rel_dir = "peer_removed_recovered"
+                rel_label = f"曾被对方{'拒收' if is_blk_ev else '删除'}（已恢复）"
+                an_reasons = [
+                    f"{'触发拒收' if is_blk_ev else '触发朋友验证'}：{anomaly['event_text']}",
+                    f"后续已恢复聊天（{anomaly['recovered_text'][:10]}）" if anomaly["recovered_text"] else "后续已恢复聊天",
+                ]
+            else:
+                rel_dir = "peer_blocked_me" if is_blk_ev else "peer_deleted_me"
+                rel_label = (
+                    ("对方已拉黑你" if is_blk_ev else "对方已将你删除")
+                    + (" · 仍在你好友列表" if is_still_friend else " · 你也已移除")
+                )
+                an_reasons = [
+                    f"{'被对方拒收（拉黑）' if is_blk_ev else '触发朋友验证（被对方删除）'}：{anomaly['event_text']}",
+                    "目前仍在你的好友列表中" if is_still_friend else "你随后也已将其移出通讯录",
+                ]
+            if dm_cnt > 0:
+                an_reasons.append(f"共 {dm_cnt} 条私聊记录")
+            if sns_cnt > 0:
+                an_reasons.append(f"{sns_cnt} 条朋友圈")
+            if cgroups_a:
+                an_reasons.append(f"{len(cgroups_a)} 个共同群聊")
+            peer_item = {
+                **base_item,
+                "category": "peer_removed",
+                "category_label": rel_label,
+                "delete_direction": rel_dir,
+                "delete_direction_label": rel_label,
+                "anomaly": anomaly,
+                "still_in_friends": is_still_friend,
+                "common_groups": cgroups_a,
+                "reasons": an_reasons,
+            }
+            buckets["peer_removed"].append(peer_item)
+            # 也把删除方向信息透传给原对象（用于好友/曾经的好友卡片标注）
+            base_item["anomaly"] = anomaly
+            base_item["delete_direction"] = rel_dir
+            base_item["delete_direction_label"] = (
+                f"对方曾{'拒收' if is_blk_ev else '删过你'} ({ev_date})"
+                if not anomaly["recovered"]
+                else f"曾被对方删过 ({ev_date}，后已重加)"
+            )
+
+        # 4) 黑名单（flag 第 4 位 bit3=8）
         is_black = bool(flg_i & 8)
         if is_black:
             cgroups = [
@@ -398,8 +591,10 @@ def _build_directory_uncached(acc: Path, account: str) -> dict[str, Any]:
             ]
             base_item["category"] = "blacklist"
             base_item["category_label"] = "黑名单"
+            base_item["delete_direction"] = "i_blocked_peer"
+            base_item["delete_direction_label"] = "我拉黑了对方"
             base_item["common_groups"] = cgroups
-            reasons = ["黑名单"]
+            reasons = ["我将其加入黑名单"]
             if dm_cnt > 0:
                 reasons.append(f"{dm_cnt} 条历史私聊")
             if sns_cnt > 0:
@@ -410,17 +605,21 @@ def _build_directory_uncached(acc: Path, account: str) -> dict[str, Any]:
             buckets["blacklist"].append(base_item)
             continue
 
-        # 4) 当前好友（普通好友 local_type=1 或 企业微信好友 local_type=5，且未删除）
+        # 5) 当前好友（普通好友 local_type=1 或 企业微信好友 local_type=5，且未删除）
         if lt_i in (1, 5) and df_i == 0:
             base_item["category"] = "friends"
             base_item["category_label"] = "企业微信" if is_wecom else "好友"
             buckets["friends"].append(base_item)
             continue
 
-        # 5) 曾经的好友（严格依赖多重本地证据，排除 2 万多条无关纯群友）
+        # 6) 曾经的好友（严格依赖多重本地证据，排除 2 万多条无关纯群友）
         reasons: list[str] = []
         score = 0
-        if df_i != 0:
+        if anomaly and not anomaly["recovered"]:
+            is_blk_ev = anomaly["kind"] == "blocked"
+            reasons.append(f"{'对方曾拒收（拉黑）' if is_blk_ev else '对方曾删过你'} · {anomaly['event_text'][:10]}")
+            score += 55
+        elif df_i != 0:
             reasons.append("微信已标记删除")
             score += 40
         if un in removed_watch:
@@ -455,6 +654,10 @@ def _build_directory_uncached(acc: Path, account: str) -> dict[str, Any]:
 
         base_item["category"] = "former"
         base_item["category_label"] = "曾经的好友"
+        if not base_item.get("delete_direction"):
+            # 未检测到对方删我系统提示时，微信只有用户主动删除对方才会将其移出 contact 好友状态
+            base_item["delete_direction"] = "i_deleted_peer"
+            base_item["delete_direction_label"] = "我删除了对方（本地移除）"
         base_item["reasons"] = reasons
         base_item["common_groups"] = cgroups
         base_item["_score"] = score
@@ -497,6 +700,8 @@ def _build_directory_uncached(acc: Path, account: str) -> dict[str, Any]:
             "local_type": 0,
             "category": "former",
             "category_label": "曾经的好友",
+            "delete_direction": "i_deleted_peer",
+            "delete_direction_label": "我删除了对方（留痕捕获）",
             "reasons": reasons,
             "common_groups": cgroups,
             "_score": 50 + dm_cnt,
@@ -508,6 +713,14 @@ def _build_directory_uncached(acc: Path, account: str) -> dict[str, Any]:
     buckets["official"].sort(key=lambda x: (-x["dm_last_ts"], -x["dm_count"], x["display"]))
     buckets["service"].sort(key=lambda x: (-x["dm_last_ts"], -x["dm_count"], x["display"]))
     buckets["former"].sort(key=lambda x: (-x.get("_score", 0), -x["dm_last_ts"], -x["dm_count"], x["display"]))
+    # 被删/拒收：仍处于单向被删/拒收置顶，其次按触发时间由近到远排序
+    buckets["peer_removed"].sort(
+        key=lambda x: (
+            1 if (x.get("anomaly") or {}).get("recovered") else 0,
+            -((x.get("anomaly") or {}).get("event_ts") or 0),
+            x["display"],
+        )
+    )
     buckets["blacklist"].sort(key=lambda x: (-x["dm_last_ts"], -x["dm_count"], x["display"]))
 
     # 去掉内部排序打分字段
@@ -592,7 +805,8 @@ def list_contacts(
     changes_count = 0
     try:
         from siwx import watch_history
-        changes_count = len(watch_history.list_contact_events(account, limit=200))
+        ev_res = watch_history.list_contact_events(account, limit=200)
+        changes_count = len(ev_res.get("items") or []) if isinstance(ev_res, dict) else len(ev_res or [])
     except Exception:
         pass
 
@@ -639,7 +853,7 @@ def export_contacts_bytes(
         )
 
     headers = [
-        "分类", "显示名称", "微信昵称", "备注", "微信号", "原始ID",
+        "分类", "删除方向 / 关系状态", "显示名称", "微信昵称", "备注", "微信号", "原始ID",
         "历史私聊条数", "最近聊天时间", "朋友圈条数", "共同群聊", "留痕与找回依据",
     ]
 
@@ -648,6 +862,7 @@ def export_contacts_bytes(
         reasons = "；".join(it.get("reasons") or [])
         return [
             it.get("category_label") or TAB_LABELS.get(tab_clean, ""),
+            it.get("delete_direction_label") or "",
             it.get("display") or "",
             it.get("nick_name") or "",
             it.get("remark") or "",

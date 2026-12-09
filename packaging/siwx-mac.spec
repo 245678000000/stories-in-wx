@@ -18,6 +18,7 @@ def _app_version():
 
 
 APP_VERSION = _app_version()
+APP_ICON = ROOT / "macos-app" / "AppIcon.icns"
 
 
 def _silk_decoder_bins():
@@ -62,10 +63,11 @@ exe = EXE(
 app = BUNDLE(
     exe,
     name="stories-in-wx.app",
+    icon=str(APP_ICON) if APP_ICON.is_file() else None,
     # BUNDLE 从 EXE 继承 target_arch（PyInstaller 不读取本参数），只需上面声明。
     info_plist={
-        "CFBundleName": "stories-in-wx",
-        "CFBundleDisplayName": "stories-in-wx",
+        "CFBundleName": "微信记忆",
+        "CFBundleDisplayName": "微信记忆",
         "CFBundleIdentifier": "com.storiesinwx.app",
         "CFBundleShortVersionString": APP_VERSION,
         "NSHighResolutionCapable": True,

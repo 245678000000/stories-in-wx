@@ -1,12 +1,12 @@
 {
-  "version": "5.12.0",
-  "date": "2026-12-09 01:19:41",
-  "notes": "v5.12.0: 通讯录六大分类与找回曾经的好友（含微信号与共同群聊线索）+ 微信收藏高清原图无损解密展示与全屏灯箱 + 年度报告极简单行按需下拉年份选择器",
+  "version": "5.12.1",
+  "date": "2026-12-09 10:15:00",
+  "notes": "v5.12.1: 通讯录自动区分「我删对方」与「对方删我/拉黑」+ 新增「被删/拒收」分类（一键定位当年原消息与恢复状态判别）+ 实时捕获近期被删拒收 + macOS 安装包换装翠绿气泡星星应用图标",
   "assets": {
-    "windows": "https://github.com/245678000000/stories-in-wx/releases/download/v5.12.0/stories-in-wx-v5.12.0-windows-x64.exe",
-    "macos_dmg": "https://github.com/245678000000/stories-in-wx/releases/download/v5.12.0/stories-in-wx-v5.12.0-macos.dmg"
+    "windows": "https://github.com/245678000000/stories-in-wx/releases/download/v5.12.1/stories-in-wx-v5.12.1-windows-x64.exe",
+    "macos_dmg": "https://github.com/245678000000/stories-in-wx/releases/download/v5.12.1/stories-in-wx-v5.12.1-macos.dmg"
   },
-  "sha256": "https://github.com/245678000000/stories-in-wx/releases/download/v5.12.0/SHA256SUMS.txt",
+  "sha256": "https://github.com/245678000000/stories-in-wx/releases/download/v5.12.1/SHA256SUMS.txt",
   "update_scripts": {
     "windows": "https://raw.gh.1s.fan/245678000000/stories-in-wx/main/scripts/update_win.bat",
     "macos": "https://raw.gh.1s.fan/245678000000/stories-in-wx/main/scripts/update_mac.sh"

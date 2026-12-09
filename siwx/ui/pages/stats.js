@@ -6,7 +6,7 @@ import {
   exportWrappedAnnualHtml,
   exportWrappedAnnualImagesZip,
   getWrappedPrivacyState,
-} from './annual_wrapped.js?v=2026120902';
+} from './annual_wrapped.js?v=2026120903';
 
 const { esc, fmtDate, fetchJSON, getAccount, go, toast } = window.SX;
 

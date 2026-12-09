@@ -58,12 +58,36 @@ class TestContactsDirectory(IsolatedRootCase):
             conn.executemany("INSERT INTO chatroom_member VALUES (?,?)", [(2, 1), (2, 5), (2, 8)])
             conn.commit()
 
-        # 为 user_former_1 构造 3 条历史私聊记录
+        # 为 user_former_1（我删了对方）、user_friend_1（对方删了我且未恢复）构造私聊记录
         mdb = self.acc_dir / "message" / "message_0.db"
-        tbl = "Msg_" + hashlib.md5(b"user_former_1").hexdigest()
+        tbl_former = "Msg_" + hashlib.md5(b"user_former_1").hexdigest()
+        tbl_friend = "Msg_" + hashlib.md5(b"user_friend_1").hexdigest()
         with contextlib.closing(sqlite3.connect(mdb)) as conn:
-            conn.execute(f'CREATE TABLE "{tbl}" (local_id INTEGER PRIMARY KEY, create_time INTEGER)')
-            conn.executemany(f'INSERT INTO "{tbl}" VALUES (?,?)', [(1, 1750000100), (2, 1750000200), (3, 1750000300)])
+            conn.execute("CREATE TABLE Name2Id (user_name TEXT)")
+            conn.executemany("INSERT INTO Name2Id VALUES (?)", [(self.account,), ("user_former_1",), ("user_friend_1",)])
+            conn.execute(
+                f'CREATE TABLE "{tbl_former}" '
+                "(local_id INTEGER PRIMARY KEY, local_type INTEGER, real_sender_id INTEGER, create_time INTEGER, message_content TEXT)"
+            )
+            conn.executemany(
+                f'INSERT INTO "{tbl_former}" VALUES (?,?,?,?,?)',
+                [
+                    (1, 1, 1, 1750000100, "你好"),
+                    (2, 1, 2, 1750000200, "在的"),
+                    (3, 1, 1, 1750000300, "回见"),
+                ],
+            )
+            conn.execute(
+                f'CREATE TABLE "{tbl_friend}" '
+                "(local_id INTEGER PRIMARY KEY, local_type INTEGER, real_sender_id INTEGER, create_time INTEGER, message_content TEXT)"
+            )
+            conn.executemany(
+                f'INSERT INTO "{tbl_friend}" VALUES (?,?,?,?,?)',
+                [
+                    (1, 1, 1, 1750001000, "最近怎么样"),
+                    (2, 10000, 1, 1750001001, "老同学A开启了朋友验证，你还不是他（她）朋友。请先发送朋友验证请求"),
+                ],
+            )
             conn.commit()
 
         # 为 user_former_1 构造 2 条历史朋友圈
@@ -88,6 +112,7 @@ class TestContactsDirectory(IsolatedRootCase):
             "official": 1,
             "service": 1,
             "former": 2,
+            "peer_removed": 1,
             "blacklist": 1,
         })
         uns = [it["username"] for it in res["items"]]
@@ -98,9 +123,29 @@ class TestContactsDirectory(IsolatedRootCase):
         self.assertEqual(bob["alias"], "bob_2024")
         self.assertEqual(bob["dm_count"], 3)
         self.assertEqual(bob["sns_count"], 2)
+        self.assertEqual(bob["delete_direction"], "i_deleted_peer")
         self.assertEqual(bob["common_groups"], [{"chat": "99999@chatroom", "name": "周末爬山群"}])
         self.assertIn("留有当年备注", bob["reasons"])
         self.assertIn("1 个共同群聊", bob["reasons"])
+
+        # 「被删 / 拒收」分类精准捕获 user_friend_1 且判定为尚未恢复
+        pr_res = client.get(f"/api/contacts/list?account={self.account}&tab=peer_removed").get_json()
+        self.assertEqual(pr_res["total"], 1)
+        alice = pr_res["items"][0]
+        self.assertEqual(alice["username"], "user_friend_1")
+        self.assertEqual(alice["delete_direction"], "peer_deleted_me")
+        self.assertFalse(alice["anomaly"]["recovered"])
+        self.assertEqual(alice["anomaly"]["event_ts"], 1750001001)
+
+        # 若后续对方回复了新消息，应自动判别为「曾被删但已恢复」
+        mdb = self.acc_dir / "message" / "message_0.db"
+        tbl_friend = "Msg_" + hashlib.md5(b"user_friend_1").hexdigest()
+        with contextlib.closing(sqlite3.connect(mdb)) as conn:
+            conn.execute(f'INSERT INTO "{tbl_friend}" VALUES (3, 1, 3, 1750002000, "重新加上啦")')
+            conn.commit()
+        pr_res2 = client.get(f"/api/contacts/list?account={self.account}&tab=peer_removed&refresh=1").get_json()
+        self.assertTrue(pr_res2["items"][0]["anomaly"]["recovered"])
+        self.assertEqual(pr_res2["items"][0]["delete_direction"], "peer_removed_recovered")
 
         # 搜索支持命中共同群聊名称
         search_res = client.get(f"/api/contacts/list?account={self.account}&tab=former&q=爬山群").get_json()

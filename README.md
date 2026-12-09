@@ -6,19 +6,21 @@
 
 [![License](https://img.shields.io/badge/license-AGPL--3.0-blue.svg)](./LICENSE)
 [![Python](https://img.shields.io/badge/python-3.10%2B-3776AB.svg)](https://www.python.org/)
-[![Version](https://img.shields.io/badge/version-5.12.0-success.svg)](./version.json)
+[![Version](https://img.shields.io/badge/version-5.12.1-success.svg)](./version.json)
 [![Platform](https://img.shields.io/badge/platform-Windows%20%7C%20macOS%20%7C%20Linux-lightgrey.svg)](#平台支持)
 [![Docs](https://img.shields.io/badge/docs-siwx--docs.vercel.app-175fe0.svg)](https://siwx-docs.vercel.app)
 
-[增强亮点](#增强版亮点-v5120) · [快速开始](#快速开始) · [在线文档](https://siwx-docs.vercel.app) · [核心功能](#核心功能) · [朋友圈](#朋友圈) · [MCP 接入](#让-ai-读取你的聊天记录mcp) · [免责声明](#免责声明--法律声明)
+[增强亮点](#增强版亮点-v5121) · [快速开始](#快速开始) · [在线文档](https://siwx-docs.vercel.app) · [核心功能](#核心功能) · [朋友圈](#朋友圈) · [MCP 接入](#让-ai-读取你的聊天记录mcp) · [免责声明](#免责声明--法律声明)
 
 </div>
 
 > **上游致谢与开源协议说明**：本仓库基于优秀开源项目 **[ImUpXuu/SIWX](https://github.com/ImUpXuu/SIWX)** 二次开发，沿用 **[AGPL-3.0](./LICENSE)** 开源协议，保留全部原作者版权与免责声明。
 
-## 增强版亮点（v5.12.0）
+## 增强版亮点（v5.12.1）
 
 在上游完整能力的基础上，本版本新增以下本地原生体验与深度功能（全部 100% 本地只读，不上传任何隐私数据）：
+
+- **⚠️ 通讯录自动区分「我删对方」vs「对方删我 / 拉黑」& 实时监测** — 在「通讯录」新增「被删 / 拒收」专属分类，跨全部私聊分片精准取证微信原生系统提示（`开启了朋友验证` / `被对方拒收`），自动核查后续是否已恢复聊天（避免误判已重加好友），支持一键直达当年触发提示的原消息现场；「曾经的好友」卡片自动标明删除方向，并联动 `live_sync` 实时捕获今后新触发的被删/拒收事件写入变动时间轴；同时为 macOS 发行版 DMG 换装专属翠绿气泡星星应用图标。
 
 - **👥 通讯录全景中心 & 找回「曾经的好友」** — 新增独立「通讯录」一级页面，按 **好友 / 群聊 / 公众号 / 服务号 / 曾经的好友 / 黑名单** 6 大分类精确归类并实时计数；针对已删除/移除但留有本地删除标记、历史私聊、朋友圈或当年备注的「曾经的好友」，自动提取 **自定义微信号一键复制**、**共同群聊找回入口**（进共同群点头像即可加回）、**一键直达当年聊天记录与朋友圈**、整合后台好友变动时间轴并支持导出 Excel / CSV / JSON。
 
