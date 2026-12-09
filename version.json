@@ -1,7 +1,7 @@
 {
   "version": "5.12.0",
-  "date": "2026-12-09 09:12:00",
-  "notes": "v5.12.0: 通讯录与找回曾经的好友（六大分类+微信号/共同群聊/私聊与朋友圈找回线索） + 微信收藏原图解密显示与全屏灯箱 + 年度报告单行按需下拉年份选择器",
+  "date": "2026-12-09 01:19:41",
+  "notes": "v5.12.0: 通讯录六大分类与找回曾经的好友（含微信号与共同群聊线索）+ 微信收藏高清原图无损解密展示与全屏灯箱 + 年度报告极简单行按需下拉年份选择器",
   "assets": {
     "windows": "https://github.com/245678000000/stories-in-wx/releases/download/v5.12.0/stories-in-wx-v5.12.0-windows-x64.exe",
     "macos_dmg": "https://github.com/245678000000/stories-in-wx/releases/download/v5.12.0/stories-in-wx-v5.12.0-macos.dmg"
