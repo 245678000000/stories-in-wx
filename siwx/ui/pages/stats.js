@@ -6,7 +6,7 @@ import {
   exportWrappedAnnualHtml,
   exportWrappedAnnualImagesZip,
   getWrappedPrivacyState,
-} from './annual_wrapped.js?v=2026120815';
+} from './annual_wrapped.js?v=2026120902';
 
 const { esc, fmtDate, fetchJSON, getAccount, go, toast } = window.SX;
 
@@ -17,7 +17,11 @@ let account = null;
 let viewMode = 'annual';         // 'annual' 年度报告 / 'overview' 常规统计
 let lastData = null;
 let lastAnnual = null;
-let yearList = [];               // [{ year, chat_total, sns_total, sns_my_posts }]
+let yearList = [];               // [{ year, chat_total, sns_total, sns_my_posts }]（点击年份按钮时按需拉取）
+let yearsLoading = false;
+let yearMenuOpen = false;
+let _yearDocClick = null;
+let _yearKeyDown = null;
 let selectedYear = null;
 let busy = false;
 let pendingLoad = 0;             // busy 期间用户又改了筛选：0 无 / 1 普通刷新 / 2 强刷
@@ -890,38 +894,91 @@ function exportAnnualHtml(rep) {
   toast(`已导出 ${year} 年度报告 HTML`);
 }
 
-function renderYearPills() {
-  const wrap = el('st-year-pills');
-  if (!wrap) return;
-  if (!yearList.length) {
-    wrap.innerHTML = '<span class="dim">暂无年份数据</span>';
+function updateYearButton() {
+  const lbl = el('st-year-label');
+  const y = selectedYear || new Date().getFullYear();
+  if (lbl) lbl.textContent = `${y} 年`;
+}
+
+function closeYearMenu() {
+  yearMenuOpen = false;
+  el('st-year-menu')?.classList.add('hidden');
+  el('st-year-btn')?.setAttribute('aria-expanded', 'false');
+}
+
+function renderYearMenu() {
+  const menu = el('st-year-menu');
+  if (!menu) return;
+  if (yearsLoading) {
+    menu.innerHTML = '<div class="st-year-menu-msg">正在加载可选年份…</div>';
     return;
   }
-  wrap.innerHTML = yearList.map(y => `
-    <button type="button" class="st-year-pill${y.year === selectedYear ? ' on' : ''}"
-      data-year="${y.year}" title="聊天 ${nf(y.chat_total)} 条 · 朋友圈 ${nf(y.sns_total)} 条">${y.year} 年</button>
-  `).join('');
-  wrap.querySelectorAll('.st-year-pill').forEach(btn => {
+  if (!yearList.length) {
+    menu.innerHTML = '<div class="st-year-menu-msg">暂无其他年份数据</div>';
+    return;
+  }
+  menu.innerHTML = yearList.map(y => {
+    const active = y.year === selectedYear;
+    const detail = y.chat_total
+      ? `${nf(y.chat_total)} 条消息`
+      : (y.sns_total ? `${nf(y.sns_total)} 条动态` : '');
+    return `<button type="button" role="option" aria-selected="${active}" ` +
+      `class="st-year-opt${active ? ' on' : ''}" data-year="${y.year}">` +
+      `<span class="yr">${y.year} 年${active ? ' ✓' : ''}</span>` +
+      `<span class="sub">${esc(detail)}</span>` +
+      `</button>`;
+  }).join('');
+  menu.querySelectorAll('.st-year-opt').forEach(btn => {
     btn.addEventListener('click', () => {
       const y = Number(btn.dataset.year);
+      closeYearMenu();
       if (y === selectedYear && lastAnnual) return;
       selectedYear = y;
-      renderYearPills();
+      updateYearButton();
       loadAnnual(false);
     });
   });
 }
 
 async function loadAnnualYears(force) {
-  const qs = new URLSearchParams({ account });
-  if (force) qs.set('refresh', '1');
-  const d = await fetchJSON(`/api/stats/annual/years?${qs}`);
-  if (gone()) return;
-  yearList = d.years || [];
-  if (!selectedYear || !yearList.some(x => x.year === selectedYear)) {
-    selectedYear = d.default_year || (yearList[0] && yearList[0].year) || new Date().getFullYear();
+  if (yearsLoading) return;
+  yearsLoading = true;
+  renderYearMenu();
+  try {
+    const qs = new URLSearchParams({ account });
+    if (force) qs.set('refresh', '1');
+    const d = await fetchJSON(`/api/stats/annual/years?${qs}`);
+    if (gone()) return;
+    yearList = d.years || [];
+    if (!selectedYear || !yearList.some(x => x.year === selectedYear)) {
+      selectedYear = d.default_year || (yearList[0] && yearList[0].year) || new Date().getFullYear();
+    }
+    updateYearButton();
+  } catch (e) {
+    if (!gone()) {
+      const menu = el('st-year-menu');
+      if (menu) menu.innerHTML = `<div class="st-year-menu-msg">加载年份失败：${esc(e.message)}</div>`;
+    }
+    return;
+  } finally {
+    yearsLoading = false;
   }
-  renderYearPills();
+  if (!gone()) renderYearMenu();
+}
+
+async function toggleYearMenu() {
+  if (yearMenuOpen) {
+    closeYearMenu();
+    return;
+  }
+  yearMenuOpen = true;
+  el('st-year-menu')?.classList.remove('hidden');
+  el('st-year-btn')?.setAttribute('aria-expanded', 'true');
+  if (!yearList.length) {
+    await loadAnnualYears(false);
+  } else {
+    renderYearMenu();
+  }
 }
 
 async function loadAnnual(force) {
@@ -942,10 +999,9 @@ async function loadAnnual(force) {
     if (m) m.textContent = '正在切换年份…';
   }
   try {
-    if (force || !yearList.length) {
-      await loadAnnualYears(force);
-      if (gone()) return;
-    }
+    // 强制重新生成时清空年份列表缓存，下次展开下拉时自动重新获取最新年份
+    if (force) yearList = [];
+    // 首屏不主动全量拉取所有年份，直接请求默认最新年份（或当前选定年份）
     const qs = new URLSearchParams({ account });
     if (selectedYear) qs.set('year', String(selectedYear));
     if (force) qs.set('refresh', '1');
@@ -953,7 +1009,8 @@ async function loadAnnual(force) {
     if (gone()) return;
     lastAnnual = rep;
     selectedYear = rep.year;
-    renderYearPills();
+    updateYearButton();
+    if (yearMenuOpen) renderYearMenu();
     setEmpty(false);
     renderAnnual(rep);
   } catch (e) {
@@ -1044,6 +1101,21 @@ async function init() {
   if (rf) rf.disabled = true;
   const body = el('st-body');
   try {
+    el('st-year-btn')?.addEventListener('click', (ev) => {
+      ev.stopPropagation();
+      toggleYearMenu();
+    });
+    _yearDocClick = (ev) => {
+      if (!yearMenuOpen) return;
+      if (ev.target.closest('#st-year-wrap')) return;
+      closeYearMenu();
+    };
+    _yearKeyDown = (ev) => {
+      if (ev.key === 'Escape' && yearMenuOpen) closeYearMenu();
+    };
+    document.addEventListener('click', _yearDocClick);
+    document.addEventListener('keydown', _yearKeyDown);
+
     el('st-tab-annual')?.addEventListener('click', () => {
       if (viewMode === 'annual') return;
       viewMode = 'annual';
@@ -1053,6 +1125,7 @@ async function init() {
     });
     el('st-tab-overview')?.addEventListener('click', () => {
       if (viewMode === 'overview') return;
+      closeYearMenu();
       unmountWrappedAnnual();
       viewMode = 'overview';
       syncModeUI();
@@ -1081,6 +1154,7 @@ async function init() {
       else load(true);
     });
 
+    updateYearButton();
     syncModeUI();
     syncCustomVisible();
     if (viewMode === 'annual') await loadAnnual(false);
@@ -1095,6 +1169,15 @@ async function init() {
 }
 
 function destroy() {
+  closeYearMenu();
+  if (_yearDocClick) {
+    document.removeEventListener('click', _yearDocClick);
+    _yearDocClick = null;
+  }
+  if (_yearKeyDown) {
+    document.removeEventListener('keydown', _yearKeyDown);
+    _yearKeyDown = null;
+  }
   unmountWrappedAnnual();
 }
 

@@ -6,19 +6,25 @@
 
 [![License](https://img.shields.io/badge/license-AGPL--3.0-blue.svg)](./LICENSE)
 [![Python](https://img.shields.io/badge/python-3.10%2B-3776AB.svg)](https://www.python.org/)
-[![Version](https://img.shields.io/badge/version-5.11.0-success.svg)](./version.json)
+[![Version](https://img.shields.io/badge/version-5.12.0-success.svg)](./version.json)
 [![Platform](https://img.shields.io/badge/platform-Windows%20%7C%20macOS%20%7C%20Linux-lightgrey.svg)](#平台支持)
 [![Docs](https://img.shields.io/badge/docs-siwx--docs.vercel.app-175fe0.svg)](https://siwx-docs.vercel.app)
 
-[增强亮点](#增强版亮点-v5110) · [快速开始](#快速开始) · [在线文档](https://siwx-docs.vercel.app) · [核心功能](#核心功能) · [朋友圈](#朋友圈) · [MCP 接入](#让-ai-读取你的聊天记录mcp) · [免责声明](#免责声明--法律声明)
+[增强亮点](#增强版亮点-v5120) · [快速开始](#快速开始) · [在线文档](https://siwx-docs.vercel.app) · [核心功能](#核心功能) · [朋友圈](#朋友圈) · [MCP 接入](#让-ai-读取你的聊天记录mcp) · [免责声明](#免责声明--法律声明)
 
 </div>
 
 > **上游致谢与开源协议说明**：本仓库基于优秀开源项目 **[ImUpXuu/SIWX](https://github.com/ImUpXuu/SIWX)** 二次开发，沿用 **[AGPL-3.0](./LICENSE)** 开源协议，保留全部原作者版权与免责声明。
 
-## 增强版亮点（v5.11.0）
+## 增强版亮点（v5.12.0）
 
 在上游完整能力的基础上，本版本新增以下本地原生体验与深度功能（全部 100% 本地只读，不上传任何隐私数据）：
+
+- **👥 通讯录全景中心 & 找回「曾经的好友」** — 新增独立「通讯录」一级页面，按 **好友 / 群聊 / 公众号 / 服务号 / 曾经的好友 / 黑名单** 6 大分类精确归类并实时计数；针对已删除/移除但留有本地删除标记、历史私聊、朋友圈或当年备注的「曾经的好友」，自动提取 **自定义微信号一键复制**、**共同群聊找回入口**（进共同群点头像即可加回）、**一键直达当年聊天记录与朋友圈**、整合后台好友变动时间轴并支持导出 Excel / CSV / JSON。
+
+- **⭐ 微信收藏高清原图无损解密与全屏灯箱** — 自动定位微信 4.x 本地 `business/favorite/{data,mid,thumb}` 加密图片并通过 V1/V2 `.dat` 无损解密与明文 MD5 校验还原原图（自动降级缩略图与聊天媒体库），收藏卡片原生展示自适应单图/多图网格与全屏沉浸式灯箱（支持键盘翻页），导出 HTML 时同步内嵌高清原图。
+
+- **📅 年度报告极简单行按需下拉年份选择器** — 重构年度报告顶栏为清爽单行工具条，首屏默认仅展示最新年份并按需展开下拉列表选择历史年份，彻底消除顶部大片留白。
 
 - **📌 朋友圈永久留档监控（防「仅3天/半年可见」过期与删圈）** — 支持在「朋友圈」顶栏 `📌 留档监控` 批量勾选重点监控好友（或在任意动态 `···` 一键关注），跟随实时同步自动将新动态、点赞与评论只增不删地写入独立永久归档库，并后台静默抢存高清原图/视频/实况照片防微信 CDN 过期裂图；原动态过期或被删除后仍无缝合流显示并标注 `📌 已留档 · 原动态已过期/删除`，完整支持离线浏览与 Word/PDF 导出（纯本地只读，零封号风险）。
 

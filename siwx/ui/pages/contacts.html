@@ -1,0 +1,74 @@
+<div class="ct-page" id="ct-page">
+  <aside class="ct-side">
+    <div class="ct-search-wrap">
+      <span class="ct-search-ico" aria-hidden="true">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="M20 20l-3.5-3.5"/></svg>
+      </span>
+      <input id="ct-q" type="search" placeholder="搜索昵称、备注、微信号、共同群…" aria-label="搜索联系人">
+    </div>
+
+    <div class="ct-grid" id="ct-tabs" role="tablist" aria-label="通讯录分类">
+      <button type="button" class="ct-cat on" data-tab="friends" role="tab" aria-selected="true">
+        <span class="ct-cat-ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><circle cx="12" cy="8" r="4"/><path d="M5 20a7 7 0 0 1 14 0"/></svg></span>
+        <span class="ct-cat-name">好友</span>
+        <span class="ct-cat-num" id="ct-cnt-friends">0</span>
+      </button>
+      <button type="button" class="ct-cat" data-tab="groups" role="tab" aria-selected="false">
+        <span class="ct-cat-ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><circle cx="9" cy="8" r="3.5"/><path d="M3 20a6 6 0 0 1 12 0"/><circle cx="17" cy="9" r="2.8"/><path d="M16.5 14.2A5 5 0 0 1 21 19"/></svg></span>
+        <span class="ct-cat-name">群聊</span>
+        <span class="ct-cat-num" id="ct-cnt-groups">0</span>
+      </button>
+      <button type="button" class="ct-cat" data-tab="official" role="tab" aria-selected="false">
+        <span class="ct-cat-ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><rect x="4" y="4" width="16" height="16" rx="3"/><path d="M8 9h8M8 13h8M8 17h5"/></svg></span>
+        <span class="ct-cat-name">公众号</span>
+        <span class="ct-cat-num" id="ct-cnt-official">0</span>
+      </button>
+      <button type="button" class="ct-cat" data-tab="service" role="tab" aria-selected="false">
+        <span class="ct-cat-ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><rect x="4" y="4" width="16" height="16" rx="3"/><path d="M8 10h8M8 14h5"/><circle cx="16.5" cy="14.5" r="1.5"/></svg></span>
+        <span class="ct-cat-name">服务号</span>
+        <span class="ct-cat-num" id="ct-cnt-service">0</span>
+      </button>
+      <button type="button" class="ct-cat ct-cat-former" data-tab="former" role="tab" aria-selected="false" title="从本地数据库找回已删除/移除的历史好友线索">
+        <span class="ct-cat-ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><circle cx="9.5" cy="8" r="3.8"/><path d="M3.5 20a6 6 0 0 1 12 0"/><path d="M16 11l5 5M21 11l-5 5"/></svg></span>
+        <span class="ct-cat-name">曾经的好友</span>
+        <span class="ct-cat-num" id="ct-cnt-former">0</span>
+      </button>
+      <button type="button" class="ct-cat" data-tab="blacklist" role="tab" aria-selected="false">
+        <span class="ct-cat-ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><circle cx="10" cy="8" r="3.8"/><path d="M4 20a6 6 0 0 1 12 0"/><circle cx="18" cy="14" r="3.5"/><path d="M15.8 11.8l4.4 4.4"/></svg></span>
+        <span class="ct-cat-name">黑名单</span>
+        <span class="ct-cat-num" id="ct-cnt-blacklist">0</span>
+      </button>
+    </div>
+
+    <div class="ct-side-tools">
+      <button type="button" class="ct-tool-btn" id="ct-btn-changes">
+        <span>🕒 好友变动记录</span>
+        <span class="ct-tool-cnt" id="ct-cnt-changes">0</span>
+      </button>
+      <div class="ct-export-row">
+        <button type="button" class="btn ct-exp-btn" id="ct-exp-xlsx">导出 Excel</button>
+        <button type="button" class="btn ct-exp-btn" id="ct-exp-csv">CSV</button>
+        <button type="button" class="btn ct-exp-btn" id="ct-exp-json">JSON</button>
+      </div>
+      <button type="button" class="btn ct-refresh-btn" id="ct-refresh">↻ 重新扫描本地通讯录</button>
+    </div>
+  </aside>
+
+  <section class="ct-main">
+    <header class="ct-head">
+      <div>
+        <h2 id="ct-title">好友</h2>
+        <p id="ct-sub">纯本地只读解析通讯录、共同群聊与历史互动线索</p>
+      </div>
+      <span class="ct-total-badge" id="ct-total-badge">共 0 项</span>
+    </header>
+
+    <div class="ct-former-tip hidden" id="ct-former-tip">
+      <b>找回说明：</b>以下联系人已不在你当前好友列表中，但本地微信库仍保留了他们的删除标记、历史私聊、朋友圈或当年备注。你可以直接<strong>复制微信号</strong>去微信搜索加回；若对方未设置微信号，可通过下方标出的<strong>共同群聊</strong>进群点头像重新添加，也可直接点「看聊天」回顾当年记录。
+    </div>
+
+    <div id="ct-list" class="ct-list">
+      <div class="ct-empty">正在读取本地通讯录…</div>
+    </div>
+  </section>
+</div>

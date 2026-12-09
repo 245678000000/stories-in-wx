@@ -1,22 +1,23 @@
 <div class="st-wrap">
   <div class="st-bar">
-    <div class="st-bar-main">
+    <div class="st-bar-left">
       <div class="st-mode-tabs" role="tablist" aria-label="统计视图切换">
         <button id="st-tab-annual" class="st-tab on" type="button" role="tab" aria-selected="true">✨ 年度报告</button>
         <button id="st-tab-overview" class="st-tab" type="button" role="tab" aria-selected="false">📊 常规统计</button>
       </div>
 
-      <!-- 年度报告模式：年份快速切换 -->
-      <div class="st-filter st-filter-year" id="st-year-wrap">
-        <label class="st-label">统计年份</label>
-        <div class="st-year-row">
-          <div id="st-year-pills" class="st-year-pills"></div>
-        </div>
+      <!-- 年度报告模式：单按钮下拉年份选择器（默认显示最新年份，点击时按需下拉展开） -->
+      <div class="st-year-picker" id="st-year-wrap">
+        <button id="st-year-btn" class="st-year-btn" type="button" aria-haspopup="listbox" aria-expanded="false" title="点击切换统计年份">
+          <span class="st-year-ic" aria-hidden="true">📅</span>
+          <span id="st-year-label">2026 年</span>
+          <span class="st-year-caret" aria-hidden="true">▾</span>
+        </button>
+        <div id="st-year-menu" class="st-year-menu hidden" role="listbox" aria-label="选择统计年份"></div>
       </div>
 
-      <!-- 常规统计模式：时间范围筛选（保持原有结构） -->
+      <!-- 常规统计模式：时间范围筛选 -->
       <div class="st-filter st-filter-range hidden" id="st-range-wrap">
-        <label class="st-label">时间范围</label>
         <div class="st-range-row">
           <div id="st-range"></div>
           <span id="st-custom" class="st-custom hidden">
@@ -27,6 +28,7 @@
         </div>
       </div>
     </div>
+
     <div class="st-actions">
       <span class="hint" id="st-meta"></span>
       <button id="st-export-images" class="btn btn-primary" type="button" title="导出 7 幕分幕图 + 1 张完整七幕长图（共 8 张高清 PNG 打包 ZIP）">🖼️ 导出图片集 (ZIP)</button>

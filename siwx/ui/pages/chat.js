@@ -496,7 +496,7 @@ async function init() {
       sessionStorage.removeItem('siwx-chat-jump');
       const jp = JSON.parse(raw);
       if (jp && jp.chat) {
-        await jumpToChatAndTs(jp.chat, Number(jp.ts) || 0);
+        await jumpToChatAndTs(jp.chat, Number(jp.ts) || 0, jp.display || '');
         if (jp.q && !jp.ts) {
           el('c-msg-q').value = jp.q;
           filterQ = jp.q;
@@ -2474,14 +2474,14 @@ async function openToolModal(mode) {
   }
 }
 
-async function jumpToChatAndTs(chatUsername, ts) {
+async function jumpToChatAndTs(chatUsername, ts, displayFallback) {
   el('c-gsearch-modal')?.classList.add('hidden');
   el('c-tool-modal')?.classList.add('hidden');
   el('c-alerts-modal')?.classList.add('hidden');
   hideAlertBanner();
   let target = sessions.find(s => s.username === chatUsername);
   if (!target) {
-    target = { username: chatUsername, display: chatUsername, is_group: chatUsername.endsWith('@chatroom') };
+    target = { username: chatUsername, display: displayFallback || chatUsername, is_group: chatUsername.endsWith('@chatroom') };
   }
   if (!currentChat || currentChat.username !== target.username) {
     await openChat(target);

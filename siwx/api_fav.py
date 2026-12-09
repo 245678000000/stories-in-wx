@@ -47,3 +47,41 @@ def fav_export():
         mimetype=mime,
         headers={"Content-Disposition": f'attachment; filename="{fname}"'},
     )
+
+
+@bp.get("/image")
+def fav_image():
+    """定位并解密单张微信收藏图片（支持原图自动降级缩略图与聊天媒体库）。"""
+    account = (request.args.get("account") or "").strip()
+    if not account:
+        return jsonify({"ok": False, "error": "缺少 account 参数"}), 400
+    md5 = (request.args.get("md5") or "").strip()
+    thumb_md5 = (request.args.get("thumb_md5") or "").strip()
+    dataid = (request.args.get("dataid") or "").strip()
+    try:
+        size = int(request.args.get("size") or 0)
+    except ValueError:
+        size = 0
+    try:
+        thumb_size = int(request.args.get("thumb_size") or 0)
+    except ValueError:
+        thumb_size = 0
+
+    if not md5 and not thumb_md5:
+        return jsonify({"ok": False, "error": "缺少 md5 参数"}), 400
+
+    img_bytes, mime = favorites.get_favorite_image(
+        account,
+        md5,
+        size=size,
+        thumb_md5=thumb_md5,
+        thumb_size=thumb_size,
+        dataid=dataid,
+    )
+    if not img_bytes or not mime:
+        return jsonify({"ok": False, "error": "未找到本地收藏图片缓存"}), 404
+    return Response(
+        img_bytes,
+        mimetype=mime,
+        headers={"Cache-Control": "private, max-age=86400"},
+    )

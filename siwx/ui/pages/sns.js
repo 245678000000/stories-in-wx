@@ -1282,6 +1282,14 @@ export async function init(view) {
   store.timeline = [];
   store.before = null;
   store.onlyArchived = false;
+  // 支持由「通讯录」页一键跳转直达指定好友朋友圈
+  try {
+    const jumpUser = sessionStorage.getItem('siwx-sns-jump-user');
+    if (jumpUser) {
+      sessionStorage.removeItem('siwx-sns-jump-user');
+      store.username = jumpUser;
+    }
+  } catch (_) { /* 忽略 */ }
   await Promise.all([vm.load(true), vm.ensureFriends(true), vm.loadArchiveStatus(true)]);
 
   // 无限滚动：列表尾部进入视口前 240px 就预取下一页；按钮保留为兜底入口

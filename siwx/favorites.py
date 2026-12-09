@@ -7,16 +7,28 @@
 """
 from __future__ import annotations
 
+import base64
+import contextlib
+import hashlib
 import html as _html
 import json
+import re
 import sqlite3
+import threading
 import time
 import xml.etree.ElementTree as ET
 from datetime import datetime
 from pathlib import Path
 from typing import Any
 
-from siwx import logger as _slog, validate
+from siwx import logger as _slog, media as _media, validate
+
+_MD5_RE = re.compile(r"^[0-9a-f]{32}$", re.I)
+_IMAGE_FMTS = {"jpg", "jpeg", "png", "gif", "webp", "bmp", "heic"}
+_FAV_IMG_CACHE_LOCK = threading.Lock()
+_FAV_IMG_PATH_CACHE: dict[tuple[str, str], Path] = {}
+# 兜底无大小提示时的最大扫描解密文件数，防止极端大收藏目录阻塞请求
+_FALLBACK_MAX_PROBE = 260
 
 # 微信收藏 fav_db_item.type 常见类型映射
 FAV_TYPE_MAP = {
@@ -75,6 +87,7 @@ def _parse_fav_xml(raw_xml: str, fav_type: int) -> dict[str, Any]:
         "source_app": "",
         "location": "",
         "attachments": [],
+        "images": [],
         "raw_text": "",
     }
     if not raw_xml:
@@ -101,26 +114,64 @@ def _parse_fav_xml(raw_xml: str, fav_type: int) -> dict[str, Any]:
     # 提取 datalist/dataitem 附件（笔记段落、图片、文件、聊天记录子项等）
     note_lines: list[str] = []
     attachments: list[dict[str, Any]] = []
+    images: list[dict[str, Any]] = []
     for di in root.findall(".//datalist/dataitem"):
         dtype = (di.attrib.get("datatype") or "").strip()
+        did = (di.attrib.get("dataid") or "").strip()
         dtitle = _child_text(di, "datatitle")
         ddesc = _child_text(di, "datadesc")
-        dfmt = _child_text(di, "datafmt")
-        dsize = _child_text(di, "fullsize")
+        dfmt = _child_text(di, "datafmt").lower()
+        dsize_raw = _child_text(di, "fullsize")
+        dsize = int(dsize_raw) if dsize_raw.isdigit() else 0
+        tsize_raw = _child_text(di, "thumbfullsize")
+        tsize = int(tsize_raw) if tsize_raw.isdigit() else 0
+        fmd5 = _child_text(di, "fullmd5").lower()
+        tmd5 = _child_text(di, "thumbfullmd5").lower()
         dsrc = _child_text(di, "datasrcname")
         dtime = _child_text(di, "datasrctime")
         durl = _child_text(di, "streamweburl") or _child_text(di, "cdn_dataurl")
         if dtype == "1" and (ddesc or dtitle):
             note_lines.append((f"{dsrc}：" if dsrc else "") + (ddesc or dtitle))
+
+        is_img_item = (
+            dtype == "2"
+            or (dfmt in _IMAGE_FMTS and (bool(fmd5) or bool(tmd5)))
+        )
+        is_vid_thumb = (dtype in ("4", "15") and bool(tmd5))
+        if is_img_item and (fmd5 or tmd5):
+            images.append({
+                "dataid": did,
+                "md5": fmd5,
+                "size": dsize,
+                "thumb_md5": tmd5,
+                "thumb_size": tsize,
+                "fmt": dfmt or "jpg",
+                "kind": "image",
+            })
+        elif is_vid_thumb:
+            images.append({
+                "dataid": did,
+                "md5": tmd5,
+                "size": tsize,
+                "thumb_md5": "",
+                "thumb_size": 0,
+                "fmt": "jpg",
+                "kind": "video_thumb",
+            })
+
         attachments.append({
             "datatype": dtype,
+            "dataid": did,
             "title": dtitle,
             "desc": ddesc[:300],
             "fmt": dfmt,
-            "size": int(dsize) if dsize.isdigit() else 0,
+            "size": dsize,
             "sender": dsrc,
             "time": dtime,
             "url": durl,
+            "md5": fmd5,
+            "thumb_md5": tmd5,
+            "is_image": is_img_item,
         })
 
     if not desc and note_lines:
@@ -135,10 +186,198 @@ def _parse_fav_xml(raw_xml: str, fav_type: int) -> dict[str, Any]:
     out["url"] = url
     out["source_app"] = source_app
     out["attachments"] = attachments[:30]
+    out["images"] = images[:20]
     out["raw_text"] = "\n".join(
         x for x in [title, desc, out["location"], source_app, url] if x
     )
     return out
+
+
+def _detect_plain_image(raw: bytes) -> tuple[bytes, str] | None:
+    """识别明文图片字节流，返回 (bytes, mime)。"""
+    if not raw or len(raw) < 12:
+        return None
+    if raw[:3] == b"\xff\xd8\xff":
+        return raw, "image/jpeg"
+    if raw[:8] == b"\x89PNG\r\n\x1a\n":
+        return raw, "image/png"
+    if raw[:6] in (b"GIF87a", b"GIF89a"):
+        return raw, "image/gif"
+    if raw[:4] == b"RIFF" and raw[8:12] == b"WEBP":
+        return raw, "image/webp"
+    if raw[:2] == b"BM":
+        return raw, "image/bmp"
+    return None
+
+
+def _decrypt_fav_file(path: Path, account: str) -> tuple[bytes, str] | None:
+    """读取并解密微信本地收藏媒体文件（支持明文图与 V1/V2 .dat 加密图）。"""
+    try:
+        raw = path.read_bytes()
+    except OSError:
+        return None
+    if not raw or len(raw) < 12:
+        return None
+    plain = _detect_plain_image(raw)
+    if plain is not None:
+        return plain
+    dec = _media._decrypt_any(raw, account)
+    if dec is not None:
+        data_b, mime = dec
+        if data_b and mime:
+            return data_b, mime
+    return None
+
+
+def _fav_storage_dirs(account: str) -> list[Path]:
+    """收集微信 4.x 本地收藏资源目录（business/favorite/{data,mid,thumb}）。"""
+    dirs: list[Path] = []
+    seen: set[Path] = set()
+    try:
+        cache_roots = _media._wechat_cache_roots(account)
+    except Exception:
+        cache_roots = []
+
+    wx_acc_candidates: list[Path] = []
+    for cr in cache_roots:
+        p = Path(cr)
+        wx_acc_candidates.append(p.parent)
+        wx_acc_candidates.append(p)
+
+    for base in wx_acc_candidates:
+        for rel in (
+            ("business", "favorite", "data"),
+            ("business", "favorite", "mid"),
+            ("business", "favorite", "thumb"),
+            ("favorite", "data"),
+            ("favorite", "thumb"),
+        ):
+            d = base.joinpath(*rel)
+            if d.is_dir() and d not in seen:
+                seen.add(d)
+                dirs.append(d)
+    return dirs
+
+
+def _search_fav_dirs_by_md5(
+    account: str,
+    target_md5: str,
+    *,
+    expected_size: int = 0,
+    dataid: str = "",
+) -> tuple[bytes, str] | None:
+    """在 business/favorite/{data,mid,thumb} 中按大小预筛 + 明文 MD5 密码学精确匹配定位图片。"""
+    md5_low = (target_md5 or "").strip().lower()
+    if not _MD5_RE.match(md5_low):
+        return None
+    did_low = (dataid or "").strip().lower()
+
+    cache_key = (account, md5_low)
+    with _FAV_IMG_CACHE_LOCK:
+        cached_path = _FAV_IMG_PATH_CACHE.get(cache_key)
+    if cached_path is not None and cached_path.is_file():
+        got = _decrypt_fav_file(cached_path, account)
+        if got is not None and hashlib.md5(got[0]).hexdigest() == md5_low:
+            return got
+
+    fav_dirs = _fav_storage_dirs(account)
+    if not fav_dirs:
+        return None
+
+    # 收集候选文件：优先文件名直中，其次按明文/密文大小差精准预筛（V2 .dat 固定多 ~31 字节）
+    priority_cands: list[tuple[int, Path]] = []
+    fallback_cands: list[Path] = []
+
+    for d in fav_dirs:
+        try:
+            for p in d.rglob("*"):
+                if not p.is_file():
+                    continue
+                nm = p.name.lower()
+                try:
+                    sz = p.stat().st_size
+                except OSError:
+                    continue
+                if sz < 16 or sz > 35 * 1024 * 1024:
+                    continue
+                if md5_low in nm or (did_low and did_low in nm):
+                    priority_cands.append((-1, p))
+                elif expected_size > 0 and (expected_size - 64) <= sz <= (expected_size + 128):
+                    # V4-V2 常见开销为 +31 字节，按距离排序优先尝试最可能命中的文件
+                    score = min(abs(sz - expected_size), abs(sz - (expected_size + 31)))
+                    priority_cands.append((score, p))
+                elif len(fallback_cands) < _FALLBACK_MAX_PROBE:
+                    fallback_cands.append(p)
+        except OSError:
+            continue
+
+    priority_cands.sort(key=lambda x: x[0])
+    checked: set[Path] = set()
+
+    def _try_file(fp: Path) -> tuple[bytes, str] | None:
+        if fp in checked:
+            return None
+        checked.add(fp)
+        got = _decrypt_fav_file(fp, account)
+        if got is None:
+            return None
+        if hashlib.md5(got[0]).hexdigest() == md5_low:
+            with _FAV_IMG_CACHE_LOCK:
+                _FAV_IMG_PATH_CACHE[cache_key] = fp
+            return got
+        return None
+
+    for _score, fp in priority_cands:
+        hit = _try_file(fp)
+        if hit is not None:
+            return hit
+
+    # 若预筛未命中（例如老收藏 XML 未记录 fullsize），做受控数量的兜底扫描
+    if expected_size <= 0 or len(fallback_cands) <= 40:
+        for fp in fallback_cands:
+            hit = _try_file(fp)
+            if hit is not None:
+                return hit
+
+    return None
+
+
+def get_favorite_image(
+    account: str,
+    md5: str = "",
+    *,
+    size: int = 0,
+    thumb_md5: str = "",
+    thumb_size: int = 0,
+    dataid: str = "",
+) -> tuple[bytes | None, str | None]:
+    """定位并解密指定收藏图片（原图优先，找不到自动降级缩略图与聊天媒体库）。"""
+    acc_dir = validate.account_dir(account, must_exist=True)
+    if acc_dir is None:
+        return None, None
+
+    attempts: list[tuple[str, int]] = []
+    if _MD5_RE.match((md5 or "").strip()):
+        attempts.append((md5.strip().lower(), max(0, int(size or 0))))
+    if _MD5_RE.match((thumb_md5 or "").strip()):
+        t_low = thumb_md5.strip().lower()
+        if not attempts or attempts[0][0] != t_low:
+            attempts.append((t_low, max(0, int(thumb_size or 0))))
+
+    for target_md5, exp_sz in attempts:
+        # 1. 优先查微信收藏专属目录 business/favorite/{data,mid,thumb}
+        got = _search_fav_dirs_by_md5(account, target_md5, expected_size=exp_sz, dataid=dataid)
+        if got is not None:
+            return got
+        # 2. 回退查聊天原图 / hardlink / Bubble / Thumb 目录
+        try:
+            data_b, mime = _media.get_image(acc_dir, account, "", target_md5, "", 0, 0)
+            if data_b and mime:
+                return data_b, mime
+        except Exception:
+            pass
+
+    return None, None
 
 
 def _load_contact_names(acc: Path) -> dict[str, str]:
@@ -147,8 +386,7 @@ def _load_contact_names(acc: Path) -> dict[str, str]:
         return {}
     names: dict[str, str] = {}
     try:
-        conn = sqlite3.connect(f"file:{cdb}?mode=ro", uri=True)
-        try:
+        with contextlib.closing(sqlite3.connect(f"file:{cdb}?mode=ro", uri=True)) as conn:
             for un, remark, nick, alias in conn.execute(
                 "SELECT username, remark, nick_name, alias FROM contact"
             ):
@@ -160,8 +398,6 @@ def _load_contact_names(acc: Path) -> dict[str, str]:
                     if v and v != un:
                         names[un] = v
                         break
-        finally:
-            conn.close()
     except sqlite3.Error:
         return {}
     return names
@@ -196,32 +432,30 @@ def list_favorites(
     item_tags: dict[int, list[str]] = {}
     raw_rows: list[tuple] = []
 
-    conn = sqlite3.connect(f"file:{fdb}?mode=ro", uri=True)
     try:
-        try:
-            for tid, tname in conn.execute("SELECT local_id, name FROM fav_tag_db_item"):
-                if tname:
-                    tags_by_id[int(tid)] = str(tname).strip()
-            for t_lid, f_lid in conn.execute("SELECT tag_local_id, fav_local_id FROM fav_bind_tag_db_item"):
-                tn = tags_by_id.get(int(t_lid))
-                if tn:
-                    item_tags.setdefault(int(f_lid), []).append(tn)
-        except sqlite3.Error:
-            pass
+        with contextlib.closing(sqlite3.connect(f"file:{fdb}?mode=ro", uri=True)) as conn:
+            try:
+                for tid, tname in conn.execute("SELECT local_id, name FROM fav_tag_db_item"):
+                    if tname:
+                        tags_by_id[int(tid)] = str(tname).strip()
+                for t_lid, f_lid in conn.execute("SELECT tag_local_id, fav_local_id FROM fav_bind_tag_db_item"):
+                    tn = tags_by_id.get(int(t_lid))
+                    if tn:
+                        item_tags.setdefault(int(f_lid), []).append(tn)
+            except sqlite3.Error:
+                pass
 
-        cols = {r[1] for r in conn.execute("PRAGMA table_info(fav_db_item)")}
-        has_star = "star" in cols
-        star_expr = "star" if has_star else "0"
-        sql = (
-            f"SELECT local_id, server_id, type, update_time, content, fromusr, realchatname, {star_expr} "
-            f"FROM fav_db_item ORDER BY update_time DESC, local_id DESC"
-        )
-        raw_rows = list(conn.execute(sql))
+            cols = {r[1] for r in conn.execute("PRAGMA table_info(fav_db_item)")}
+            has_star = "star" in cols
+            star_expr = "star" if has_star else "0"
+            sql = (
+                f"SELECT local_id, server_id, type, update_time, content, fromusr, realchatname, {star_expr} "
+                f"FROM fav_db_item ORDER BY update_time DESC, local_id DESC"
+            )
+            raw_rows = list(conn.execute(sql))
     except sqlite3.Error as e:
         _slog.warn("fav", f"读取 favorite.db 失败: {e}")
         return {"ok": False, "error": f"读取收藏库失败：{e}", "items": [], "tags": [], "counts": {}}
-    finally:
-        conn.close()
 
     q_low = (q or "").strip().lower()
     kind_f = (kind or "").strip().lower()
@@ -270,6 +504,7 @@ def list_favorites(
             "star": is_star,
             "tags": tags,
             "attachments": parsed["attachments"],
+            "images": parsed["images"],
         })
 
     total_matched = len(items)
@@ -320,11 +555,28 @@ def export_favorites_bytes(
                 if it["url"].startswith(("http://", "https://")) else ""
             )
             desc_html = f'<pre class="desc">{_html.escape(it["desc"])}</pre>' if it["desc"] else ""
+            imgs_html = ""
+            if it.get("images"):
+                img_tags = []
+                for im in it["images"][:9]:
+                    ib, imime = get_favorite_image(
+                        account,
+                        im.get("md5") or "",
+                        size=int(im.get("size") or 0),
+                        thumb_md5=im.get("thumb_md5") or "",
+                        thumb_size=int(im.get("thumb_size") or 0),
+                        dataid=im.get("dataid") or "",
+                    )
+                    if ib and imime and len(ib) <= 5 * 1024 * 1024:
+                        b64 = base64.b64encode(ib).decode("ascii")
+                        img_tags.append(f'<img class="fav-img" src="data:{imime};base64,{b64}" alt="">')
+                if img_tags:
+                    imgs_html = f'<div class="fav-imgs">{"".join(img_tags)}</div>'
             cards.append(
                 f'<article class="card"><div class="meta"><b>{_html.escape(it["kind_label"])}</b>'
                 f' · {_html.escape(it["time_text"])}'
                 f'{(" · 来源：" + _html.escape(it["from_display"])) if it["from_display"] else ""}'
-                f'{tags_html}</div><h3>{_html.escape(it["title"])}</h3>{desc_html}{link_html}</article>'
+                f'{tags_html}</div><h3>{_html.escape(it["title"])}</h3>{desc_html}{imgs_html}{link_html}</article>'
             )
         doc = (
             '<!DOCTYPE html><html lang="zh-CN"><head><meta charset="UTF-8">'
@@ -333,6 +585,7 @@ def export_favorites_bytes(
             '.card{background:#fff;border:1px solid #e5e5e3;border-radius:12px;padding:16px 18px;margin-bottom:14px}'
             '.meta{font-size:12px;color:#777;margin-bottom:6px}.tag{display:inline-block;margin-left:6px;padding:1px 7px;border-radius:99px;background:#e8f8ef;color:#078f47}'
             'h3{margin:0 0 8px;font-size:15.5px}.desc{white-space:pre-wrap;font:inherit;margin:6px 0;color:#333}'
+            '.fav-imgs{display:flex;flex-wrap:wrap;gap:8px;margin:10px 0}.fav-img{max-width:360px;max-height:320px;border-radius:8px;border:1px solid #e5e5e3}'
             'a{color:#07944a;word-break:break-all}</style></head><body>'
             f'<h1>微信收藏导出（共 {len(items)} 条）</h1>' + "\n".join(cards) + '</body></html>'
         )
