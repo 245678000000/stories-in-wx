@@ -495,6 +495,10 @@ class TestWinprocAiCloudBackupExportUpdate(unittest.TestCase):
         # 构造一个向 stderr 疯狂输出 >256KB 后再向 stdout 输出正常内容的脚本，验证不发生管道死锁
         script = (
             "import sys\n"
+            "if hasattr(sys.stdout, 'reconfigure'):\n"
+            "    sys.stdout.reconfigure(encoding='utf-8')\n"
+            "if hasattr(sys.stderr, 'reconfigure'):\n"
+            "    sys.stderr.reconfigure(encoding='utf-8')\n"
             "_ = sys.stdin.read()\n"
             "for i in range(4000):\n"
             "    sys.stderr.write('diag-log-line-' + str(i) + ('x' * 70) + '\\n')\n"

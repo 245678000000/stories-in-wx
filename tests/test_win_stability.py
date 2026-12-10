@@ -305,6 +305,7 @@ class TestSqlcipherLiveSyncAndApiChat(unittest.TestCase):
 
             with (
                 mock.patch.object(sqlcipher.shutil, "copy2", side_effect=AssertionError("严禁整库拷贝")),
+                mock.patch.object(sqlcipher, "_read_page1_win32_shared", return_value=None),
                 mock.patch.object(sqlcipher.time, "sleep"),
                 mock.patch("builtins.open", side_effect=_flaky_open),
             ):
@@ -634,8 +635,10 @@ class TestSqliteWalUriAndWindowsNotifications(unittest.TestCase):
 
     def test_five_business_modules_wal_busy_timeout_and_special_uri(self):
         with tempfile.TemporaryDirectory() as td:
-            # 构造同时含 #、?、%、空格的极端目录名，验证 as_uri() + "?mode=ro" 完全可用
-            weird_dir = Path(td) / "user #1 %20 ?data"
+            # 构造含 #、%、空格（POSIX 额外含 ?；Windows NTFS 禁止文件名出现 ?，改用 &）的极端目录名，
+            # 验证 as_uri() + "?mode=ro" 完全可用
+            dir_name = "user #1 %20 &data" if os.name == "nt" else "user #1 %20 ?data"
+            weird_dir = Path(td) / dir_name
             weird_dir.mkdir(parents=True)
 
             modules = [
@@ -658,7 +661,9 @@ class TestSqliteWalUriAndWindowsNotifications(unittest.TestCase):
 
                 uri = mod._sqlite_ro_uri(dbp)
                 self.assertIn("%23", uri, f"{name} URI 未编码 #")
-                self.assertIn("%3F", uri.upper(), f"{name} URI 未编码 ?")
+                self.assertIn("%2520", uri.upper(), f"{name} URI 未编码 %")
+                if os.name != "nt":
+                    self.assertIn("%3F", uri.upper(), f"{name} URI 未编码 ?")
                 self.assertTrue(uri.endswith("?mode=ro"))
                 with closing(mod._open_ro_db(dbp)) as rconn:
                     row = rconn.execute("SELECT k FROM t_check").fetchone()

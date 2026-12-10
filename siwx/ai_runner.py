@@ -514,6 +514,9 @@ def _stream_local_cli(
     env = build_cli_env()
     # 避免在当前会话嵌套某些 CLI 环境变量检测导致拒绝启动
     env.pop("CLAUDECODE", None)
+    # 强制子进程默认使用 UTF-8 编码输出，避免 Windows cp1252/cp936 管道写出中文崩溃
+    env.setdefault("PYTHONUTF8", "1")
+    env.setdefault("PYTHONIOENCODING", "utf-8")
 
     proc = subprocess.Popen(
         cmd,

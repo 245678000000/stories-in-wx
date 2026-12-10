@@ -1,5 +1,6 @@
 """后台近实时无感同步模块单元测试。"""
 import os
+import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -121,7 +122,10 @@ class LiveSyncTests(unittest.TestCase):
         ):
             st = live_sync.check_once(debounce=False)
             self.assertTrue(st["permission_denied"])
-            self.assertIn("完全磁盘访问权限", st["last_error"])
+            if sys.platform == "darwin":
+                self.assertIn("完全磁盘访问权限", st["last_error"])
+            else:
+                self.assertIn("权限", st["last_error"])
 
     def test_skips_when_server_busy_without_dropping_change(self):
         db_dir = self.root / "db_storage"
