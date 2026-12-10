@@ -6,7 +6,7 @@ import {
   exportWrappedAnnualHtml,
   exportWrappedAnnualImagesZip,
   getWrappedPrivacyState,
-} from './annual_wrapped.js?v=2026120903';
+} from './annual_wrapped.js?v=2026120906';
 
 const { esc, fmtDate, fetchJSON, getAccount, go, toast } = window.SX;
 
@@ -580,7 +580,7 @@ function renderAnnual(rep) {
   const body = el('st-body');
   if (!body) return;
 
-  // 若后端已返回七幕电影级年度数据，直接挂载沉浸式七幕舞台
+  // 若后端已返回八幕电影级年度数据，直接挂载沉浸式八幕舞台
   if (rep && rep.wrapped) {
     mountWrappedAnnual(body, rep, {
       onExport: () => exportAnnualHtml(rep),
@@ -590,7 +590,7 @@ function renderAnnual(rep) {
     if (meta) {
       const genAt = SX.timeStr((rep.generated_at || Date.now() / 1000) * 1000);
       const tag = rep.from_cache ? '已缓存' : '已更新';
-      meta.textContent = `${rep.year} 年度七幕典藏 · ${tag}（生成于 ${genAt}）`;
+      meta.textContent = `${rep.year} 年度八幕典藏 · ${tag}（生成于 ${genAt}）`;
     }
     return;
   }

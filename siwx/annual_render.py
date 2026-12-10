@@ -1,7 +1,7 @@
 """年度报告高清图片集（ZIP）并行渲染引擎（纯标准库，零额外依赖）。
 
 复用本机已安装的 Chromium 内核浏览器（Chrome / Edge / Brave / Chromium / Arc）
-以 Retina 2x 像素密度并发将年度报告七幕（及完整七幕长图）渲染为无损 PNG，
+以 Retina 2x 像素密度并发将年度报告八幕（及完整八幕长图）渲染为无损 PNG，
 并打包为标准 ZIP 压缩包直接供用户下载保存或发朋友圈/小红书。
 """
 from __future__ import annotations
@@ -121,32 +121,37 @@ def _render_single_slide(
     png_path = tmp_dir / f"slide_{idx:02d}.png"
     html_path.write_text(html_doc, encoding="utf-8")
 
-    cmd = [
-        browser,
-        "--headless=new",
-        "--disable-gpu",
-        "--no-sandbox",
-        "--disable-extensions",
-        "--no-first-run",
-        "--hide-scrollbars",
-        "--virtual-time-budget=1200",
-        f"--force-device-scale-factor={dpr}",
-        f"--window-size={w},{h}",
-        f"--screenshot={png_path}",
-        html_path.as_uri(),
-    ]
-    try:
-        proc = subprocess.run(
-            cmd,
-            capture_output=True,
-            text=True,
-            timeout=35,
-            **_no_window_kwargs(),
-        )
-    except subprocess.TimeoutExpired as e:
-        raise RuntimeError(f"渲染「{title}」超时，请稍后重试") from e
-    except OSError as e:
-        raise RuntimeError(f"启动浏览器渲染失败：{e}") from e
+    # 每个并发渲染线程独占独立临时 --user-data-dir，杜绝 4 线程与已打开浏览器抢 Profile 锁
+    with tempfile.TemporaryDirectory(prefix="siwx_chrome_", ignore_cleanup_errors=True) as chrome_dir:
+        cmd = [
+            browser,
+            "--headless=new",
+            "--disable-gpu",
+            "--no-sandbox",
+            "--disable-extensions",
+            "--no-first-run",
+            "--hide-scrollbars",
+            "--virtual-time-budget=1200",
+            f"--user-data-dir={chrome_dir}",
+            f"--force-device-scale-factor={dpr}",
+            f"--window-size={w},{h}",
+            f"--screenshot={png_path}",
+            html_path.as_uri(),
+        ]
+        try:
+            proc = subprocess.run(
+                cmd,
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                timeout=35,
+                **_no_window_kwargs(),
+            )
+        except subprocess.TimeoutExpired as e:
+            raise RuntimeError(f"渲染「{title}」超时，请稍后重试") from e
+        except OSError as e:
+            raise RuntimeError(f"启动浏览器渲染失败：{e}") from e
 
     if not png_path.is_file() or png_path.stat().st_size < 128:
         err_tail = (proc.stderr or proc.stdout or "").strip()[-200:]
@@ -221,7 +226,7 @@ def render_annual_images_zip(
 
     t0 = time.perf_counter()
     results: list[dict[str, Any]] = []
-    with tempfile.TemporaryDirectory(prefix="siwx_annual_zip_") as td:
+    with tempfile.TemporaryDirectory(prefix="siwx_annual_zip_", ignore_cleanup_errors=True) as td:
         tmp_dir = Path(td)
         workers = min(4, len(prepared))
         with ThreadPoolExecutor(max_workers=workers) as pool:

@@ -208,7 +208,7 @@
 
 .b-kill-dialog p { margin: 0 0 8px; font-size: 13px; line-height: 1.6; }
 
-.b-kill-pids { font-family: monospace; }
+.b-kill-pids { font-family: var(--font-mono, "SF Mono", "Cascadia Mono", Consolas, Menlo, monospace); }
 
 .b-kill-sub { color: var(--muted); }
 

@@ -61,6 +61,12 @@ class BackupAborted(Exception):
 # ── 微信进程终止 ───────────────────────────────────────────────
 
 
+def _no_window_kwargs() -> dict:
+    if platform.system() == "Windows":
+        return {"creationflags": getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000)}
+    return {}
+
+
 def stop_wechat(confirm_kill, log=print, grace_timeout=20) -> dict:
     """要求备份前微信完全退出。
 
@@ -80,8 +86,18 @@ def stop_wechat(confirm_kill, log=print, grace_timeout=20) -> dict:
     log(f"[backup] 请求微信优雅退出 (pids={pids})")
     if platform.system() == "Windows":
         for pid in pids:
-            subprocess.run(["taskkill", "/PID", str(pid)],
-                           capture_output=True)
+            try:
+                subprocess.run(
+                    ["taskkill", "/PID", str(pid)],
+                    capture_output=True,
+                    text=True,
+                    encoding="utf-8",
+                    errors="replace",
+                    timeout=10,
+                    **_no_window_kwargs(),
+                )
+            except (OSError, subprocess.TimeoutExpired):
+                pass
     else:
         import signal
         for pid in pids:
@@ -101,8 +117,18 @@ def stop_wechat(confirm_kill, log=print, grace_timeout=20) -> dict:
             forced = True
             if platform.system() == "Windows":
                 for pid in alive():
-                    subprocess.run(["taskkill", "/F", "/PID", str(pid)],
-                                   capture_output=True)
+                    try:
+                        subprocess.run(
+                            ["taskkill", "/F", "/PID", str(pid)],
+                            capture_output=True,
+                            text=True,
+                            encoding="utf-8",
+                            errors="replace",
+                            timeout=10,
+                            **_no_window_kwargs(),
+                        )
+                    except (OSError, subprocess.TimeoutExpired):
+                        pass
             else:
                 import signal
                 for pid in alive():

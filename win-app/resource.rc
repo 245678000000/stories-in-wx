@@ -1,0 +1,65 @@
+#pragma code_page(65001)
+
+#include <winver.h>
+#include "resource.h"
+#include "version_config.h"
+
+#ifndef SIWX_VERSION_MAJOR
+#define SIWX_VERSION_MAJOR 5
+#endif
+#ifndef SIWX_VERSION_MINOR
+#define SIWX_VERSION_MINOR 13
+#endif
+#ifndef SIWX_VERSION_PATCH
+#define SIWX_VERSION_PATCH 0
+#endif
+#ifndef SIWX_VERSION_STR
+#define SIWX_VERSION_STR "5.13.0.0"
+#endif
+#ifndef SIWX_ICON_FILE
+#define SIWX_ICON_FILE "../packaging/app.ico"
+#endif
+
+// 应用主图标（用于可执行文件、窗口标题栏与任务栏）
+IDI_APP_ICON ICON SIWX_ICON_FILE
+
+// 完整 Windows PE 版本元信息（提升桌面识别度与 SmartScreen 规范性）
+VS_VERSION_INFO VERSIONINFO
+ FILEVERSION SIWX_VERSION_MAJOR,SIWX_VERSION_MINOR,SIWX_VERSION_PATCH,0
+ PRODUCTVERSION SIWX_VERSION_MAJOR,SIWX_VERSION_MINOR,SIWX_VERSION_PATCH,0
+ FILEFLAGSMASK VS_FFI_FILEFLAGSMASK
+ FILEFLAGS 0x0L
+ FILEOS VOS_NT_WINDOWS32
+ FILETYPE VFT_APP
+ FILESUBTYPE VFT2_UNKNOWN
+BEGIN
+    BLOCK "StringFileInfo"
+    BEGIN
+        BLOCK "080404b0"
+        BEGIN
+            VALUE "CompanyName",      "Stories in WX"
+            VALUE "FileDescription",  "Stories in WX - 微信记忆桌面客户端"
+            VALUE "FileVersion",      SIWX_VERSION_STR
+            VALUE "InternalName",     "StoriesInWX"
+            VALUE "LegalCopyright",   "Copyright (C) Stories in WX Contributors"
+            VALUE "OriginalFilename", "StoriesInWX.exe"
+            VALUE "ProductName",      "Stories in WX"
+            VALUE "ProductVersion",   SIWX_VERSION_STR
+        END
+        BLOCK "040904b0"
+        BEGIN
+            VALUE "CompanyName",      "Stories in WX"
+            VALUE "FileDescription",  "Stories in WX Desktop Client"
+            VALUE "FileVersion",      SIWX_VERSION_STR
+            VALUE "InternalName",     "StoriesInWX"
+            VALUE "LegalCopyright",   "Copyright (C) Stories in WX Contributors"
+            VALUE "OriginalFilename", "StoriesInWX.exe"
+            VALUE "ProductName",      "Stories in WX"
+            VALUE "ProductVersion",   SIWX_VERSION_STR
+        END
+    END
+    BLOCK "VarFileInfo"
+    BEGIN
+        VALUE "Translation", 0x0804, 1200, 0x0409, 1200
+    END
+END

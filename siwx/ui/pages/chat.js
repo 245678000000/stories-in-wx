@@ -51,6 +51,8 @@ let liveEnabled = true;
 let liveRefreshing = false;
 let livePendingRev = -1;
 let liveStatusCache = null;
+let livePollInFlight = false;
+let livePokeInFlight = false;
 
 // ── 实时提醒中心状态 ──
 let alertsConfig = null;
@@ -306,13 +308,22 @@ async function init() {
       if (msg) await copyWithFlash(copyBtn, messageCopyText(msg), '已复制');
       return;
     }
+    const recOpenBtn = ev.target.closest('[data-open-record-key]');
+    if (recOpenBtn && !selectionMode) {
+      ev.stopPropagation();
+      const msg = messageByKey(recOpenBtn.dataset.openRecordKey);
+      if (msg && msg.record) openRecordModal(msg);
+      return;
+    }
     const img = ev.target.closest('.m-img, .m-record-img');
     if (img && !selectionMode) {
       const row = img.closest('.m-row[data-key]');
       const msg = row ? messageByKey(row.dataset.key) : null;
       const baseSrc = img.src;
-      const hqSrc = baseSrc.includes('hq=1') ? baseSrc : (baseSrc + (baseSrc.includes('?') ? '&' : '?') + 'hq=1');
-      const dlSrc = hqSrc + '&download=1';
+      const hqSrc = baseSrc.includes('/media/rec/image')
+        ? baseSrc.replace(/([?&])thumb=1(&|$)/, '$1thumb=0$2')
+        : (baseSrc.includes('hq=1') ? baseSrc : (baseSrc + (baseSrc.includes('?') ? '&' : '?') + 'hq=1'));
+      const dlSrc = hqSrc + (hqSrc.includes('?') ? '&' : '?') + 'download=1';
       openChatLightbox({
         directItem: {
           kind: 'image',
@@ -391,28 +402,10 @@ async function init() {
     openRangeMenu(row.dataset.key, ev.clientX, ev.clientY);
   });
   // 视频气泡：点击 poster 换成 <video controls autoplay>（只有点开的视频才
-  // 拉流量）。加载失败（文件不在本机）给出可操作文案，与图片占位口径一致
+  // 拉流量）。加载失败（文件不在本机）给出可操作按钮（切到微信 + 重试播放）
   el('c-msgs').addEventListener('click', (ev) => {
     if (selectionMode) return;
-    const card = ev.target.closest('.m-video');
-    if (!card || card.dataset.playing) return;
-    ev.preventDefault();
-    card.dataset.playing = '1';
-    const v = document.createElement('video');
-    v.className = 'm-video-el';
-    v.controls = true;
-    v.autoplay = true;
-    v.playsInline = true;
-    v.preload = 'auto';
-    v.src = card.dataset.vsrc || '';
-    v.addEventListener('error', () => {
-      const tip = document.createElement('span');
-      tip.className = 'm-video-miss';
-      tip.textContent = '视频未在本机 · 在微信中播放一次后再试';
-      card.replaceChildren(tip);
-      card.classList.add('m-video-missed');
-    });
-    card.replaceChildren(v);
+    handleVideoCardClick(ev);
   });
   // 触屏长按 500ms = 右键；菜单弹出后随后的 click 不再翻转选中
   let pressTimer = null;
@@ -1132,42 +1125,163 @@ function messageCopyText(m) {
   return fallback || (m.link && m.link.url) || `[${m.type ?? '消息'}]`;
 }
 
-/** 合并转发 / 微信收藏笔记子项渲染：文本 / 图片 / 视频 / 嵌套记录分别处理。
- *  图片子项带 fullmd5（或回查到的 md5）直接走本地媒体接口，点击可进灯箱看高清大图；
- *  同时支持 thumbMd5 缩略图自动降级。 */
-function recordItemHtml(it, isNote = false) {
+function fmtFileSize(bytes) {
+  const n = Number(bytes || 0);
+  if (!n || n <= 0) return '';
+  if (n < 1024) return `${n} B`;
+  if (n < 1024 * 1024) return `${(n / 1024).toFixed(1)} KB`;
+  if (n < 1024 * 1024 * 1024) return `${(n / (1024 * 1024)).toFixed(1)} MB`;
+  return `${(n / (1024 * 1024 * 1024)).toFixed(2)} GB`;
+}
+
+function recMediaUrl(kind, recCtx, idx, extra = '') {
+  if (!recCtx || !recCtx.recId || idx === undefined || idx === null) return '';
+  const chatId = recCtx.recChat || (currentChat && currentChat.username) || '';
+  if (!chatId) return '';
+  return `/api/chat/media/rec/${kind}?account=${encodeURIComponent(account)}` +
+         `&chat=${encodeURIComponent(chatId)}` +
+         `&rec_id=${encodeURIComponent(recCtx.recId)}` +
+         `&idx=${encodeURIComponent(idx)}` +
+         `&ts=${encodeURIComponent(recCtx.recTs || 0)}` +
+         (extra ? `&${extra}` : '');
+}
+
+function playVideoInCard(card, bustCache = false) {
+  if (!card) return;
+  const rawSrc = card.dataset.vsrc || '';
+  if (!rawSrc) return;
+  card.dataset.playing = '1';
+  card.classList.remove('m-video-missed');
+  const src = bustCache
+    ? (rawSrc + (rawSrc.includes('?') ? '&' : '?') + `_r=${Date.now()}`)
+    : rawSrc;
+  const v = document.createElement('video');
+  v.className = 'm-video-el';
+  v.controls = true;
+  v.autoplay = true;
+  v.playsInline = true;
+  v.preload = 'auto';
+  v.src = src;
+  v.addEventListener('error', () => {
+    delete card.dataset.playing;
+    card.classList.add('m-video-missed');
+    const sizeTxt = card.dataset.vsize ? `（约 ${card.dataset.vsize}）` : '';
+    const box = document.createElement('div');
+    box.className = 'm-video-miss-box';
+    const tip = document.createElement('div');
+    tip.className = 'm-video-miss';
+    tip.textContent = `视频尚未在本机缓存${sizeTxt}：在微信客户端点开播放一次后，点下方「重试播放」即可观看`;
+    const ops = document.createElement('div');
+    ops.className = 'm-video-miss-ops';
+    const wxBtn = document.createElement('button');
+    wxBtn.type = 'button';
+    wxBtn.className = 'm-video-miss-btn primary';
+    wxBtn.dataset.videoAction = 'wx';
+    wxBtn.textContent = '切到微信';
+    const retryBtn = document.createElement('button');
+    retryBtn.type = 'button';
+    retryBtn.className = 'm-video-miss-btn';
+    retryBtn.dataset.videoAction = 'retry';
+    retryBtn.textContent = '重试播放';
+    ops.append(wxBtn, retryBtn);
+    box.append(tip, ops);
+    card.replaceChildren(box);
+  });
+  card.replaceChildren(v);
+}
+
+function handleVideoCardClick(ev) {
+  const actBtn = ev.target.closest('[data-video-action]');
+  if (actBtn) {
+    ev.preventDefault();
+    ev.stopPropagation();
+    const act = actBtn.dataset.videoAction;
+    if (act === 'wx') {
+      activateWeChatWindow();
+    } else if (act === 'retry') {
+      playVideoInCard(actBtn.closest('.m-video'), true);
+    }
+    return true;
+  }
+  const card = ev.target.closest('.m-video');
+  if (!card || card.dataset.playing || card.classList.contains('m-video-missed')) return false;
+  ev.preventDefault();
+  playVideoInCard(card, false);
+  return true;
+}
+
+/** 合并转发 / 微信收藏笔记子项渲染：文本 / 图片 / 视频 / 文件 / 嵌套记录分别处理。
+ *  同时支持 fullmd5、原始消息回查与微信 4.x Rec 本地缓存目录（Img/V/F）。 */
+function recordItemHtml(it, isNote = false, recCtx = null) {
   const t = it.time || (it.ts ? fmtTs(it.ts) : '');
   const time = t ? `<span class="rt">${esc(t)}</span>` : '';
   const sender = (!isNote || it.sender) ? `<span class="rs">${esc(it.sender || '')}</span>` : '';
-  if (it.kind === 'image' && it.md5) {
-    const chatParam = encodeURIComponent(it.srcChat || currentChat.username);
-    const src = `/api/chat/media/image?account=${encodeURIComponent(account)}` +
-                `&md5=${encodeURIComponent(it.md5)}` +
-                (it.bubbleMd5 ? `&bubble_md5=${encodeURIComponent(it.bubbleMd5)}` : '') +
-                `&chat=${chatParam}` +
-                `&local_id=${it.srcLocalId || 0}&ts=${it.srcCreateTime || it.ts || 0}&hq=1`;
-    const fbAttr = it.thumbMd5
-      ? ` data-fallback-src="${esc(`/api/chat/media/image?account=${encodeURIComponent(account)}&md5=${encodeURIComponent(it.thumbMd5)}&chat=${chatParam}&local_id=${it.srcLocalId || 0}&ts=${it.srcCreateTime || it.ts || 0}`)}"`
-      : '';
+  const hasRecIdx = recCtx && recCtx.recId && it.recIdx !== undefined && it.recIdx !== null;
+
+  if (it.kind === 'image' && (it.md5 || (hasRecIdx && it.hasRecImg))) {
+    const recImgUrl = hasRecIdx ? recMediaUrl('image', recCtx, it.recIdx, 'thumb=0') : '';
+    let src = '';
+    let fbAttr = '';
+    if (it.md5) {
+      const chatParam = encodeURIComponent(it.srcChat || currentChat.username);
+      src = `/api/chat/media/image?account=${encodeURIComponent(account)}` +
+            `&md5=${encodeURIComponent(it.md5)}` +
+            (it.bubbleMd5 ? `&bubble_md5=${encodeURIComponent(it.bubbleMd5)}` : '') +
+            `&chat=${chatParam}` +
+            `&local_id=${it.srcLocalId || 0}&ts=${it.srcCreateTime || it.ts || 0}&hq=1`;
+      const fbUrl = it.thumbMd5
+        ? `/api/chat/media/image?account=${encodeURIComponent(account)}&md5=${encodeURIComponent(it.thumbMd5)}&chat=${chatParam}&local_id=${it.srcLocalId || 0}&ts=${it.srcCreateTime || it.ts || 0}`
+        : recImgUrl;
+      if (fbUrl) fbAttr = ` data-fallback-src="${esc(fbUrl)}"`;
+    } else {
+      src = recImgUrl;
+    }
     const imgCls = isNote ? 'm-record-img m-note-img' : 'm-record-img';
-    return `<div class="m-record-item${isNote ? ' m-note-item' : ''}">${sender}` +
-           `<img class="${imgCls}" loading="lazy" src="${src}" alt="图片" data-md5="${esc(it.md5)}" data-retry="${esc(src)}"${fbAttr}>` +
-           time + `</div>`;
+    return `<div class="m-record-item m-record-media-item${isNote ? ' m-note-item' : ''}">` +
+           `<div class="m-record-item-meta">${sender}${time}</div>` +
+           `<img class="${imgCls}" loading="lazy" src="${src}" alt="图片" data-md5="${esc(it.md5 || '')}" data-retry="${esc(src)}"${fbAttr}>` +
+           `</div>`;
   }
-  if (it.kind === 'video' && it.md5) {
-    const vurl = `/api/chat/media/video?account=${encodeURIComponent(account)}` +
-                 `&md5=${encodeURIComponent(it.md5)}`;
+
+  if (it.kind === 'video' && (it.md5 || hasRecIdx)) {
+    const vurl = it.md5
+      ? `/api/chat/media/video?account=${encodeURIComponent(account)}&md5=${encodeURIComponent(it.md5)}`
+      : recMediaUrl('video', recCtx, it.recIdx);
+    const posterUrl = it.md5
+      ? `${vurl}&thumb=1`
+      : recMediaUrl('image', recCtx, it.recIdx, 'thumb=1');
     const dur = videoDuration(it.video && it.video.duration);
-    return `<div class="m-record-item${isNote ? ' m-note-item' : ''}">${sender}` +
-           `<div class="m-video" data-vsrc="${esc(vurl)}" tabindex="0" role="button" aria-label="播放视频">` +
-           `<img class="m-video-poster" loading="lazy" data-video-poster="1" src="${esc(vurl)}&thumb=1" alt="视频">` +
+    const sz = fmtFileSize(it.video && it.video.size);
+    const badgeParts = [dur, sz].filter(Boolean).join(' · ');
+    const cacheTag = !it.md5
+      ? (it.videoCached
+          ? '<span class="m-video-tag ready">已缓存 · 可播放</span>'
+          : '<span class="m-video-tag">未缓存 · 需微信点播</span>')
+      : '';
+    return `<div class="m-record-item m-record-media-item${isNote ? ' m-note-item' : ''}">` +
+           `<div class="m-record-item-meta">${sender}${time}</div>` +
+           `<div class="m-video" data-vsrc="${esc(vurl)}" data-vsize="${esc(sz)}" tabindex="0" role="button" aria-label="播放视频">` +
+           `<img class="m-video-poster" loading="lazy" data-video-poster="1" src="${esc(posterUrl)}" alt="视频封面">` +
+           `${cacheTag}` +
            `<span class="m-video-play"><svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true"><path d="M8 5.5v13l11-6.5z" fill="currentColor"/></svg></span>` +
-           (dur ? `<span class="m-video-dur">${esc(dur)}</span>` : '') +
-           `</div>` + time + `</div>`;
+           (badgeParts ? `<span class="m-video-dur">${esc(badgeParts)}</span>` : '') +
+           `</div></div>`;
   }
+
+  if (it.kind === 'file' && hasRecIdx && it.recFileName) {
+    const furl = recMediaUrl('file', recCtx, it.recIdx);
+    const sz = fmtFileSize(it.file && it.file.size);
+    return `<div class="m-record-item m-record-media-item${isNote ? ' m-note-item' : ''}">` +
+           `<div class="m-record-item-meta">${sender}${time}</div>` +
+           `<a class="m-record-file" href="${esc(furl)}" download="${esc(it.recFileName)}">` +
+           `<span>📎</span><span class="m-record-file-name">${esc(it.title || it.recFileName)}</span>` +
+           (sz ? `<span class="m-record-file-meta">${esc(sz)}</span>` : '') +
+           `</a></div>`;
+  }
+
   if (it.kind === 'record' && it.record) {
     return `<div class="m-record-item m-record-nested">${sender}` +
-           `<div class="m-record-inner">${recordHtml(it.record)}</div>${time}</div>`;
+           `<div class="m-record-inner">${recordHtml(it.record, '', true)}</div>${time}</div>`;
   }
   const body = isNote ? (it.text || it.title || '') : (it.title || it.text || '');
   const txtCls = isNote ? 'rt-text rt-note-text' : 'rt-text';
@@ -1176,18 +1290,55 @@ function recordItemHtml(it, isNote = false) {
 }
 
 /** 合并转发 / 微信收藏笔记（recordinfo）逐条展开的 HTML。 */
-function recordHtml(rec) {
+function recordHtml(rec, msgKeyStr = '', fullView = false) {
   const isNote = !!(rec && rec.is_note);
   const items = (rec && rec.items) || [];
-  const rows = items.map(it => recordItemHtml(it, isNote)).join('');
+  const recCtx = rec && rec.recId
+    ? { recId: rec.recId, recChat: rec.recChat || (currentChat && currentChat.username) || '', recTs: rec.recTs || 0 }
+    : null;
+  const maxInline = (fullView || isNote) ? items.length : 4;
+  const shown = items.slice(0, maxInline);
+  const hiddenCount = Math.max(0, items.length - shown.length);
+  const rows = shown.map(it => recordItemHtml(it, isNote, recCtx)).join('');
   const titleTxt = (rec && rec.title) || (isNote ? '微信笔记' : '聊天记录');
+  const totalCnt = (rec && rec.count) || items.length;
   const footTxt = isNote
     ? `微信收藏笔记${items.length > 1 ? ` · 共 ${items.length} 项` : ''}`
-    : `${(rec && rec.count) || items.length} 条消息`;
+    : `${totalCnt} 条消息`;
+  const openBtn = (!fullView && msgKeyStr && items.length > 0)
+    ? `<button type="button" class="m-record-open-btn" data-open-record-key="${esc(msgKeyStr)}">展开详情 ›</button>`
+    : '';
+  const moreBtn = (!fullView && msgKeyStr && hiddenCount > 0)
+    ? `<button type="button" class="m-record-more-btn" data-open-record-key="${esc(msgKeyStr)}">还有 ${hiddenCount} 条，点击查看全部 ›</button>`
+    : '';
   return `<div class="m-record${isNote ? ' m-note' : ''}">` +
-    `<div class="m-record-title">${isNote ? '📝 ' : ''}${esc(titleTxt)}</div>` +
+    `<div class="m-record-head"><div class="m-record-title">${isNote ? '📝 ' : ''}${esc(titleTxt)}</div>${openBtn}</div>` +
     `<div class="m-record-items">${rows || '<div class="m-record-item"><span class="rt">子消息详情未包含在数据中</span></div>'}</div>` +
-    `<div class="m-record-count">${footTxt}</div></div>`;
+    `<div class="m-record-count"><span>${footTxt}</span>${moreBtn}</div></div>`;
+}
+
+function openRecordModal(msg) {
+  const modal = el('c-record-modal');
+  const titleEl = el('c-record-title');
+  const subEl = el('c-record-sub');
+  const bodyEl = el('c-record-body');
+  if (!modal || !bodyEl || !msg || !msg.record) return;
+  const rec = msg.record;
+  const isNote = !!rec.is_note;
+  const items = rec.items || [];
+  const recCtx = rec.recId
+    ? { recId: rec.recId, recChat: rec.recChat || (currentChat && currentChat.username) || '', recTs: rec.recTs || msg.ts || 0 }
+    : null;
+  if (titleEl) titleEl.textContent = rec.title || (isNote ? '微信笔记' : '聊天记录');
+  const vidCnt = items.filter(x => x.kind === 'video').length;
+  const cachedCnt = items.filter(x => x.kind === 'video' && (x.md5 || x.videoCached)).length;
+  const subParts = [`共 ${rec.count || items.length} 条`];
+  if (vidCnt > 0) subParts.push(`视频 ${vidCnt} 个（本机已缓存 ${cachedCnt} 个）`);
+  if (subEl) subEl.textContent = subParts.join(' · ');
+  bodyEl.innerHTML = items.length
+    ? items.map(it => recordItemHtml(it, isNote, recCtx)).join('')
+    : '<div class="c-empty">子消息详情未包含在数据中</div>';
+  modal.classList.remove('hidden');
 }
 
 function bubble(m) {
@@ -1227,9 +1378,8 @@ function bubble(m) {
       ? `<div class="m-finder-author">${ava}视频号 · ${esc(ch.nickname)}${ch.mediaCount > 1 ? ` · ${ch.mediaCount} 个视频` : ''}</div>` : '';
     inner = `<div class="m-finder">${cover}<div class="m-finder-body">${desc}${author}</div></div>`;
   } else if (m.record) {
-    // 合并转发（appmsg type=19 recordinfo）：与导出 HTML 同口径逐条展开。
-    // 此前只显示单行 [聊天记录] 预览（后端还产了 record 字段没人用）。
-    inner = recordHtml(m.record);
+    // 合并转发（appmsg type=19 recordinfo）：气泡内展示精炼预览，支持点击展开独立阅读大窗
+    inner = recordHtml(m.record, msgKey(m), false);
   } else if (m.kind === 'link' && m.link) {
     // 与 common.js/renderer.js 同一白名单：http(s)/相对/锚点原样；裸域名补 https://；
     // 其余（javascript:、data: 等）丢弃，避免拼接出的伪协议被当可点击链接执行。
@@ -1906,20 +2056,25 @@ function handleLiveStatus(st, isInit) {
 async function pollLiveSync(isInit = false) {
   if (gone()) return;
   if (!isInit && document.hidden) return;
+  if (livePollInFlight) return;
+  livePollInFlight = true;
   try {
-    const st = await fetchJSON('/api/live-sync/status');
+    const st = await fetchJSON('/api/live-sync/status', { timeout: 6000 });
     handleLiveStatus(st, isInit);
-  } catch (e) { /* 后端瞬时抖动静默忽略 */ }
+  } catch (e) { /* 后端瞬时抖动或超时静默忽略 */ } finally {
+    livePollInFlight = false;
+  }
 }
 
 async function pokeLiveSync() {
-  if (gone() || !liveEnabled) return;
+  if (gone() || !liveEnabled || livePokeInFlight) return;
+  livePokeInFlight = true;
   try {
-    const r = await fetch('/api/live-sync/poke', { method: 'POST' });
-    if (!r.ok) return;
-    const st = await r.json().catch(() => null);
+    const st = await fetchJSON('/api/live-sync/poke', { method: 'POST', timeout: 6000 });
     if (st) handleLiveStatus(st, false);
-  } catch (e) { /* 静默忽略 */ }
+  } catch (e) { /* 静默忽略 */ } finally {
+    livePokeInFlight = false;
+  }
 }
 
 function startLiveSync() {
@@ -1942,6 +2097,8 @@ function startLiveSync() {
 
 function stopLiveSync() {
   if (liveTimer) { clearInterval(liveTimer); liveTimer = null; }
+  livePollInFlight = false;
+  livePokeInFlight = false;
   if (liveVisHandler) {
     document.removeEventListener('visibilitychange', liveVisHandler);
     liveVisHandler = null;
@@ -2545,6 +2702,45 @@ function bindExtraModals() {
     if (!btn) return;
     jumpToChatAndTs(btn.dataset.jumpChat, Number(btn.dataset.jumpTs) || 0).catch(() => {});
   });
+
+  // 合并转发独立阅读弹窗
+  el('c-record-close')?.addEventListener('click', () => el('c-record-modal')?.classList.add('hidden'));
+  el('c-record-modal')?.addEventListener('click', (ev) => {
+    if (ev.target === el('c-record-modal')) el('c-record-modal').classList.add('hidden');
+  });
+  el('c-record-wx-btn')?.addEventListener('click', activateWeChatWindow);
+  el('c-record-body')?.addEventListener('click', (ev) => {
+    if (handleVideoCardClick(ev)) return;
+    const img = ev.target.closest('.m-record-img');
+    if (!img) return;
+    const baseSrc = img.src;
+    const hqSrc = baseSrc.includes('/media/rec/image')
+      ? baseSrc.replace(/([?&])thumb=1(&|$)/, '$1thumb=0$2')
+      : (baseSrc.includes('hq=1') ? baseSrc : (baseSrc + (baseSrc.includes('?') ? '&' : '?') + 'hq=1'));
+    openChatLightbox({
+      directItem: {
+        kind: 'image',
+        id: 0,
+        ts: 0,
+        sender: '',
+        md5: img.dataset.md5 || '',
+        bubble_md5: '',
+        src: baseSrc,
+        hqSrc,
+        downloadSrc: hqSrc + (hqSrc.includes('?') ? '&' : '?') + 'download=1',
+      },
+    });
+  });
+  el('c-record-body')?.addEventListener('error', (ev) => {
+    const img = ev.target;
+    if (!img || img.tagName !== 'IMG') return;
+    if (img.dataset.videoPoster !== undefined) {
+      img.classList.add('m-video-noposter');
+    } else if (img.dataset.fallbackSrc && img.dataset.fallbackUsed !== '1') {
+      img.dataset.fallbackUsed = '1';
+      img.src = img.dataset.fallbackSrc;
+    }
+  }, true);
 
   // 实时提醒中心弹窗 & 页内浮卡
   el('c-alerts-close')?.addEventListener('click', () => el('c-alerts-modal')?.classList.add('hidden'));

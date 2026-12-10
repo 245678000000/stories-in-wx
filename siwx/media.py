@@ -6,13 +6,18 @@
 - V1 = 固定 key；V0 = 单字节 XOR 自动检测。
 - 图片路径解析：消息 XML md5 → hardlink.db → 存储根 + msg/attach/.../Img/<file_name>
 """
+import atexit
+import base64
 import hashlib
 import json
 import os
 import platform
+import queue
 import re
 import sqlite3
 import struct
+import subprocess
+import sys
 import tempfile
 import threading
 import time
@@ -345,22 +350,187 @@ sys.exit(1)
 '''
 
 
-def _find_voip_dll():
-    import glob
-    pats = [
-        r"C:\Program Files\Tencent\Weixin\*\VoipEngine.dll",
-        r"C:\Program Files\Tencent\WeChat\*\VoipEngine.dll",
-        r"C:\Program Files (x86)\Tencent\WeChat\*\VoipEngine.dll",
+_WXGF_DAEMON = r'''
+import base64, ctypes, json, os, sys
+
+dll_path = sys.argv[1]
+try:
+    os.add_dll_directory(os.path.dirname(dll_path))
+    voip = ctypes.WinDLL(dll_path)
+    fn = voip.wxam_dec_wxam2pic_5
+    fn.argtypes = [ctypes.c_int64, ctypes.c_int, ctypes.c_int64,
+                   ctypes.POINTER(ctypes.c_int), ctypes.c_int64]
+    fn.restype = ctypes.c_int64
+except Exception as e:
+    sys.stdout.write(json.dumps({"ok": False, "error": str(e)}) + "\n")
+    sys.stdout.flush()
+    sys.exit(1)
+
+class _Cfg(ctypes.Structure):
+    _fields_ = [("mode", ctypes.c_int), ("reserved", ctypes.c_int)]
+
+_SIGS = (b"\xff\xd8\xff", b"\x89PNG", b"GIF8", b"RIFF")
+max_out = 52 * 1024 * 1024
+out_buf = ctypes.create_string_buffer(max_out)
+
+sys.stdout.write(json.dumps({"ok": True, "ready": True}) + "\n")
+sys.stdout.flush()
+
+for raw_line in sys.stdin:
+    line = raw_line.strip()
+    if not line:
+        continue
+    try:
+        req = json.loads(line)
+    except Exception:
+        sys.stdout.write(json.dumps({"ok": False, "error": "bad_json"}) + "\n")
+        sys.stdout.flush()
+        continue
+    if req.get("cmd") == "quit":
+        sys.stdout.write(json.dumps({"ok": True, "bye": True}) + "\n")
+        sys.stdout.flush()
+        break
+    b64 = req.get("data") or ""
+    try:
+        data = base64.b64decode(b64)
+    except Exception:
+        sys.stdout.write(json.dumps({"ok": False, "error": "bad_base64"}) + "\n")
+        sys.stdout.flush()
+        continue
+    found = None
+    in_buf = ctypes.create_string_buffer(data, len(data))
+    for mode in (0, 3):
+        cfg = _Cfg(mode, 0)
+        out_sz = ctypes.c_int(max_out)
+        try:
+            ret = fn(ctypes.addressof(in_buf), len(data),
+                     ctypes.addressof(out_buf), ctypes.byref(out_sz),
+                     ctypes.addressof(cfg))
+        except Exception:
+            continue
+        if ret == 0 and out_sz.value > 0:
+            cand = out_buf.raw[:out_sz.value]
+            if cand.startswith(_SIGS):
+                found = cand
+                break
+    if found is not None:
+        sys.stdout.write(json.dumps({"ok": True, "data": base64.b64encode(found).decode("ascii")}) + "\n")
+    else:
+        sys.stdout.write(json.dumps({"ok": False}) + "\n")
+    sys.stdout.flush()
+'''
+
+
+def _wechat_registry_install_dirs() -> list[Path]:
+    """从 Windows 注册表读取微信安装路径（兼容多盘符自定义安装）。"""
+    try:
+        import winreg  # type: ignore
+    except ImportError:
+        return []
+    roots = [
+        (getattr(winreg, "HKEY_CURRENT_USER", None), r"Software\Tencent\Weixin"),
+        (getattr(winreg, "HKEY_CURRENT_USER", None), r"Software\Tencent\WeChat"),
+        (getattr(winreg, "HKEY_LOCAL_MACHINE", None), r"SOFTWARE\Tencent\Weixin"),
+        (getattr(winreg, "HKEY_LOCAL_MACHINE", None), r"SOFTWARE\Tencent\WeChat"),
+        (getattr(winreg, "HKEY_LOCAL_MACHINE", None), r"SOFTWARE\WOW6432Node\Tencent\Weixin"),
+        (getattr(winreg, "HKEY_LOCAL_MACHINE", None), r"SOFTWARE\WOW6432Node\Tencent\WeChat"),
     ]
-    for pat in pats:
-        hits = sorted(glob.glob(pat), reverse=True)   # 取最新版本
-        if hits:
-            return hits[0]
+    out: list[Path] = []
+    for hive, subkey in roots:
+        if hive is None:
+            continue
+        try:
+            with winreg.OpenKey(hive, subkey) as key:
+                for val_name in ("InstallPath", "InstallDir", "WeChatInstallPath"):
+                    try:
+                        val, _ = winreg.QueryValueEx(key, val_name)
+                    except OSError:
+                        continue
+                    if isinstance(val, str) and val.strip():
+                        p = Path(val.strip().strip('"'))
+                        out.append(p)
+        except OSError:
+            continue
+    return out
+
+
+def _wechat_process_install_dirs() -> list[Path]:
+    """从当前运行中的微信进程可执行文件路径推导安装目录（支持任意盘符与便携安装）。"""
+    try:
+        import psutil
+    except ImportError:
+        return []
+    out: list[Path] = []
+    try:
+        for proc in psutil.process_iter(["name", "exe"]):
+            try:
+                name = (proc.info.get("name") or "").lower()
+                if name not in ("weixin.exe", "wechat.exe"):
+                    continue
+                exe = (proc.info.get("exe") or "").strip()
+                if not exe:
+                    continue
+                p = Path(exe)
+                out.append(p.parent)
+                if p.parent.parent != p.parent:
+                    out.append(p.parent.parent)
+            except Exception:
+                continue
+    except Exception:
+        return []
+    return out
+
+
+def _voip_dll_search_roots() -> list[Path]:
+    """汇总 VoipEngine.dll 候选根目录（进程路径 → 注册表安装路径 → Program Files / 默认 C 盘）。"""
+    raw_roots: list[Path] = []
+    raw_roots.extend(_wechat_process_install_dirs())
+    raw_roots.extend(_wechat_registry_install_dirs())
+
+    for env_key in ("PROGRAMFILES", "PROGRAMFILES(X86)"):
+        base = (os.environ.get(env_key) or "").strip()
+        if base:
+            raw_roots.append(Path(base) / "Tencent" / "Weixin")
+            raw_roots.append(Path(base) / "Tencent" / "WeChat")
+
+    raw_roots.extend([
+        Path(r"C:\Program Files\Tencent\Weixin"),
+        Path(r"C:\Program Files\Tencent\WeChat"),
+        Path(r"C:\Program Files (x86)\Tencent\WeChat"),
+    ])
+
+    uniq: list[Path] = []
+    seen: set[str] = set()
+    for r in raw_roots:
+        key = str(r).replace("/", "\\").rstrip("\\").lower()
+        if key and key not in seen:
+            seen.add(key)
+            uniq.append(r)
+    return uniq
+
+
+def _find_voip_dll():
+    """在多盘符微信安装目录、注册表路径与运行中进程目录中定位最新 VoipEngine.dll。"""
+    for root in _voip_dll_search_roots():
+        try:
+            direct = root / "VoipEngine.dll"
+            if direct.is_file():
+                return str(direct)
+            if not root.is_dir():
+                continue
+            hits = sorted(
+                (p for p in root.glob("*/VoipEngine.dll") if p.is_file()),
+                reverse=True,
+            )
+            if hits:
+                return str(hits[0])
+        except OSError:
+            continue
     return None
 
 
 def _wxgf_worker_cmd(dll):
-    """wxgf 转码 worker 子进程的命令行。
+    """一次性 wxgf 转码 worker 子进程的命令行（向后兼容入口）。
 
     源码态：`python -c <worker 源码> <dll>`，worker 源码是唯一事实来源。
     PyInstaller 打包后 sys.executable 是本程序的 exe，`-c` 会被 CLI 的
@@ -368,32 +538,253 @@ def _wxgf_worker_cmd(dll):
     run.py 里的 `--wxgf-worker` 独立入口——不带 `-c`，参数原样透传给
     run.py 执行的同一个 `_WXGF_WORKER` 字符串。
     """
-    import sys as _sys
-    if getattr(_sys, "frozen", False):
-        return [_sys.executable, "--wxgf-worker", str(dll)]
-    return [_sys.executable, "-c", _WXGF_WORKER, str(dll)]
+    if getattr(sys, "frozen", False):
+        return [sys.executable, "--wxgf-worker", str(dll)]
+    return [sys.executable, "-c", _WXGF_WORKER, str(dll)]
 
 
-def convert_wxgf(data: bytes):
-    """wxgf → JPEG/PNG（微信官方解码器，子进程隔离）。失败返回 None。
+def _wxgf_daemon_cmd(dll):
+    """单实例常驻 wxgf 转码守护子进程命令行（复用已加载的 VoipEngine.dll）。"""
+    if getattr(sys, "frozen", False):
+        return [sys.executable, "--wxgf-daemon", str(dll)]
+    return [sys.executable, "-c", _WXGF_DAEMON, str(dll)]
 
-    子进程内失败/崩溃自动重试一次（每次都是干净 DLL 状态，重试有意义）。
+
+class _WxgfDaemonManager:
+    """单实例常驻 wxgf 解码子进程管理器。
+
+    - 复用同一常驻子进程与已加载的 VoipEngine.dll，彻底避免打包态每张图
+      拉起新 exe 解压 _MEI*；
+    - 锁串行访问防止多线程同入 DLL 触发 Access Violation；
+    - 子进程崩溃/管道断开/超时时自动销毁并重建重试一次；
+    - 空闲超过 idle_timeout 自动发送 quit 回收进程与内存句柄。
     """
-    import base64
-    import subprocess
-    import sys as _sys
 
-    frozen = bool(getattr(_sys, "frozen", False))
-    dll = _find_voip_dll()
-    if dll is None:
-        global _VOIP_DLL_MISSING
-        if not _VOIP_DLL_MISSING:
-            _VOIP_DLL_MISSING = True
+    def __init__(
+        self,
+        idle_timeout: float = 120.0,
+        request_timeout: float = 30.0,
+        startup_timeout: float = 10.0,
+    ) -> None:
+        self.idle_timeout = float(idle_timeout)
+        self.request_timeout = float(request_timeout)
+        self.startup_timeout = float(startup_timeout)
+        self._lock = threading.Lock()
+        self._proc: subprocess.Popen | None = None
+        self._dll: str = ""
+        self._out_q: "queue.Queue[str | None] | None" = None
+        self._last_used: float = 0.0
+        self._idle_timer: threading.Timer | None = None
+
+    @staticmethod
+    def _spawn_reader(stream, out_q: "queue.Queue[str | None]") -> None:
+        def _run() -> None:
             try:
-                _media_logger.warn("media", "VoipEngine.dll 未找到，wxgf 将无法转码")
+                for line in stream:
+                    out_q.put(line)
             except Exception:
                 pass
-        return None
+            finally:
+                out_q.put(None)
+        threading.Thread(target=_run, name="siwx-wxgf-stdout", daemon=True).start()
+
+    @staticmethod
+    def _spawn_stderr_drain(stream) -> None:
+        def _run() -> None:
+            try:
+                for _ in stream:
+                    pass
+            except Exception:
+                pass
+        threading.Thread(target=_run, name="siwx-wxgf-stderr", daemon=True).start()
+
+    def _cancel_timer_locked(self) -> None:
+        if self._idle_timer is not None:
+            try:
+                self._idle_timer.cancel()
+            except Exception:
+                pass
+            self._idle_timer = None
+
+    def _arm_idle_timer_locked(self) -> None:
+        self._cancel_timer_locked()
+        if self.idle_timeout <= 0:
+            return
+        t = threading.Timer(self.idle_timeout, self._on_idle_timeout)
+        t.daemon = True
+        self._idle_timer = t
+        t.start()
+
+    def _on_idle_timeout(self) -> None:
+        with self._lock:
+            if self._proc is None:
+                return
+            if (time.monotonic() - self._last_used) >= max(0.0, self.idle_timeout - 0.05):
+                self._stop_locked(graceful=True)
+
+    def _stop_locked(self, graceful: bool = False) -> None:
+        self._cancel_timer_locked()
+        proc = self._proc
+        self._proc = None
+        self._dll = ""
+        self._out_q = None
+        if proc is None:
+            return
+        if graceful and proc.poll() is None and proc.stdin is not None:
+            try:
+                proc.stdin.write('{"cmd":"quit"}\n')
+                proc.stdin.flush()
+                proc.wait(timeout=1.5)
+            except Exception:
+                pass
+        for s in (proc.stdin, proc.stdout, proc.stderr):
+            if s is not None:
+                try:
+                    s.close()
+                except Exception:
+                    pass
+        if proc.poll() is None:
+            try:
+                proc.terminate()
+                proc.wait(timeout=2.0)
+            except Exception:
+                try:
+                    proc.kill()
+                except Exception:
+                    pass
+
+    def _start_locked(self, dll: str) -> bool:
+        self._stop_locked(graceful=False)
+        cmd = _wxgf_daemon_cmd(dll)
+        kwargs: dict = {
+            "stdin": subprocess.PIPE,
+            "stdout": subprocess.PIPE,
+            "stderr": subprocess.PIPE,
+            "text": True,
+            "encoding": "utf-8",
+            "errors": "replace",
+            "bufsize": 1,
+        }
+        flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+        if flags:
+            kwargs["creationflags"] = flags
+        try:
+            proc = subprocess.Popen(cmd, **kwargs)
+        except OSError:
+            return False
+
+        out_q: "queue.Queue[str | None]" = queue.Queue()
+        assert proc.stdout is not None
+        self._spawn_reader(proc.stdout, out_q)
+        if proc.stderr is not None:
+            self._spawn_stderr_drain(proc.stderr)
+
+        try:
+            first_line = out_q.get(timeout=self.startup_timeout)
+        except queue.Empty:
+            first_line = None
+
+        ready = False
+        if isinstance(first_line, str):
+            try:
+                hello = json.loads(first_line)
+                ready = bool(isinstance(hello, dict) and hello.get("ok") and hello.get("ready"))
+            except Exception:
+                ready = False
+
+        if not ready:
+            self._proc = proc
+            self._stop_locked(graceful=False)
+            return False
+
+        self._proc = proc
+        self._dll = dll
+        self._out_q = out_q
+        self._last_used = time.monotonic()
+        self._arm_idle_timer_locked()
+        return True
+
+    def convert(self, data: bytes, dll: str) -> tuple[bool, bytes | None]:
+        """通过常驻子进程转码。返回 (handled_by_daemon, decoded_bytes_or_none)。
+
+        handled_by_daemon=False 表示常驻子进程在握手阶段即无法启动，调用方可
+        平滑降级至一次性 --wxgf-worker 兜底。
+        """
+        payload = json.dumps({"data": base64.b64encode(data).decode("ascii")}) + "\n"
+        with self._lock:
+            started_ever = self._proc is not None and self._dll == dll and self._proc.poll() is None
+            for attempt in (1, 2):
+                if self._proc is None or self._dll != dll or self._proc.poll() is not None:
+                    if not self._start_locked(dll):
+                        if not started_ever and attempt == 1:
+                            return False, None
+                        continue
+                    started_ever = True
+
+                proc = self._proc
+                out_q = self._out_q
+                if proc is None or proc.stdin is None or out_q is None:
+                    self._stop_locked(graceful=False)
+                    continue
+
+                try:
+                    proc.stdin.write(payload)
+                    proc.stdin.flush()
+                    resp_line = out_q.get(timeout=self.request_timeout)
+                except (OSError, ValueError, queue.Empty):
+                    try:
+                        _media_logger.detailed(
+                            "media",
+                            f"wxgf 常驻进程通信异常(第{attempt}次)，将自动重建",
+                            ring=False,
+                        )
+                    except Exception:
+                        pass
+                    self._stop_locked(graceful=False)
+                    continue
+
+                if resp_line is None:
+                    # 常驻子进程崩溃/意外退出，重建后重试一次
+                    try:
+                        _media_logger.detailed(
+                            "media",
+                            f"wxgf 常驻进程意外退出(第{attempt}次)，自动重建重试",
+                            ring=False,
+                        )
+                    except Exception:
+                        pass
+                    self._stop_locked(graceful=False)
+                    continue
+
+                self._last_used = time.monotonic()
+                self._arm_idle_timer_locked()
+                try:
+                    resp = json.loads(resp_line)
+                except Exception:
+                    self._stop_locked(graceful=False)
+                    continue
+
+                if isinstance(resp, dict) and resp.get("ok") and resp.get("data"):
+                    try:
+                        return True, base64.b64decode(resp["data"]) or None
+                    except Exception:
+                        return True, None
+                # 进程存活但明确返回 ok=False：本次数据在 mode 0/3 下均无法转码
+                return True, None
+            return True, None
+
+    def shutdown(self) -> None:
+        with self._lock:
+            self._stop_locked(graceful=True)
+
+
+_WXGF_DAEMON_MGR = _WxgfDaemonManager()
+atexit.register(_WXGF_DAEMON_MGR.shutdown)
+
+
+def _convert_wxgf_oneshot(data: bytes, dll: str):
+    """一次性 --wxgf-worker 兜底转码（兼容旧入口与常驻进程启动失败时的降级）。"""
+    frozen = bool(getattr(sys, "frozen", False))
     for attempt in (1, 2):
         try:
             proc = subprocess.run(
@@ -421,6 +812,28 @@ def convert_wxgf(data: bytes):
         except Exception:
             pass
     return None
+
+
+def convert_wxgf(data: bytes):
+    """wxgf → JPEG/PNG（微信官方解码器，单实例常驻子进程隔离）。失败返回 None。
+
+    优先复用常驻 --wxgf-daemon 子进程（崩溃自动重建、空闲自动回收），
+    若常驻进程无法握手则降级至一次性 --wxgf-worker 重试兜底。
+    """
+    dll = _find_voip_dll()
+    if dll is None:
+        global _VOIP_DLL_MISSING
+        if not _VOIP_DLL_MISSING:
+            _VOIP_DLL_MISSING = True
+            try:
+                _media_logger.warn("media", "VoipEngine.dll 未找到，wxgf 将无法转码")
+            except Exception:
+                pass
+        return None
+    handled, res = _WXGF_DAEMON_MGR.convert(data, dll)
+    if handled:
+        return res
+    return _convert_wxgf_oneshot(data, dll)
 
 
 def _xor_table(xor_key: int) -> bytes:
@@ -752,6 +1165,179 @@ def locate_video(wxid_full: str, md5: str):
     if not ent:
         return None, None
     return ent.get("video"), ent.get("thumb")
+
+
+_REC_ID_RE = re.compile(r"^[0-9a-f]{16}$")
+
+
+def extract_rec_dir_id(packed) -> str:
+    """从消息 packed_info_data 提取微信 4.x 合并转发 Rec 目录 ID（16 位十六进制）。
+
+    实测微信 4.x 将合并转发子项媒体落盘在
+    `msg/attach/{md5(chat)}/{YYYY-MM}/Rec/{rec_id}/{Img,V,F}/`，
+    其中 rec_id 写在 packed_info_data 的 protobuf field 9 (0x4a) 内嵌
+    field 1 (0x0a 0x10 + 16 字节小写 hex)。
+    """
+    if not packed:
+        return ""
+    raw = bytes(packed)
+    m = re.search(rb"\x4a.{1,3}\x0a\x10([0-9a-f]{16})", raw, re.S)
+    if m:
+        return m.group(1).decode("ascii")
+    return ""
+
+
+def locate_rec_dir(wxid_full: str, chat: str, rec_id: str, ts: int = 0):
+    """定位合并转发 Rec 目录：msg/attach/{md5(chat)}/{YYYY-MM}/Rec/{rec_id}。"""
+    rid = (rec_id or "").strip().lower()
+    if not wxid_full or not chat or not _REC_ID_RE.match(rid):
+        return None
+    chat_md5 = hashlib.md5(chat.encode("utf-8")).hexdigest()
+    month_hint = ""
+    if ts and int(ts) > 0:
+        try:
+            lt = time.localtime(int(ts))
+            month_hint = f"{lt.tm_year:04d}-{lt.tm_mon:02d}"
+        except (OSError, ValueError, OverflowError):
+            month_hint = ""
+    for cache_root in _wechat_cache_roots(wxid_full):
+        att_chat = cache_root.parent / "msg" / "attach" / chat_md5
+        if not att_chat.is_dir():
+            continue
+        if month_hint:
+            cand = att_chat / month_hint / "Rec" / rid
+            if cand.is_dir():
+                return cand
+        try:
+            months = sorted(att_chat.iterdir(), reverse=True)
+        except OSError:
+            continue
+        for mdir in months:
+            if not mdir.is_dir() or mdir.name == month_hint:
+                continue
+            cand = mdir / "Rec" / rid
+            if cand.is_dir():
+                return cand
+    return None
+
+
+def inspect_rec_inventory(wxid_full: str, chat: str, rec_id: str, ts: int = 0) -> dict:
+    """一次读取合并转发 Rec 目录里本机已缓存的图片/视频/文件下标清单。"""
+    inv = {"images": set(), "videos": set(), "files": {}}
+    rdir = locate_rec_dir(wxid_full, chat, rec_id, ts=ts)
+    if rdir is None:
+        return inv
+    img_dir = rdir / "Img"
+    if img_dir.is_dir():
+        try:
+            for f in img_dir.iterdir():
+                if not f.is_file() or f.name.startswith("."):
+                    continue
+                m = re.match(r"^(\d+)(?:_t|_h)?(?:\.dat)?$", f.name)
+                if m:
+                    inv["images"].add(int(m.group(1)))
+        except OSError:
+            pass
+    v_dir = rdir / "V"
+    if v_dir.is_dir():
+        try:
+            for f in v_dir.iterdir():
+                if not f.is_file() or f.name.startswith("."):
+                    continue
+                m = re.match(r"^(\d+)\.mp4$", f.name, re.I)
+                if m and f.stat().st_size > 0:
+                    inv["videos"].add(int(m.group(1)))
+        except OSError:
+            pass
+    f_dir = rdir / "F"
+    if f_dir.is_dir():
+        try:
+            for sub in f_dir.iterdir():
+                if not sub.is_dir() or not sub.name.isdigit():
+                    continue
+                idx = int(sub.name)
+                for item in sorted(sub.iterdir()):
+                    if item.is_file() and not item.name.startswith("."):
+                        inv["files"][idx] = item.name
+                        break
+        except OSError:
+            pass
+    return inv
+
+
+def locate_rec_image(wxid_full: str, chat: str, rec_id: str, idx: int,
+                     ts: int = 0, thumb: bool = False):
+    """定位合并转发 Rec/Img/{idx} 或 {idx}_t 加密图片/视频封面文件。"""
+    if not isinstance(idx, int) or idx < 0 or idx > 9999:
+        return None
+    rdir = locate_rec_dir(wxid_full, chat, rec_id, ts=ts)
+    if rdir is None:
+        return None
+    img_dir = rdir / "Img"
+    if not img_dir.is_dir():
+        return None
+    order = (f"{idx}_t", f"{idx}", f"{idx}_h") if thumb else (f"{idx}_h", f"{idx}", f"{idx}_t")
+    for name in order:
+        p = img_dir / name
+        if p.is_file():
+            return p
+    return None
+
+
+def read_rec_image(wxid_full: str, chat: str, rec_id: str, idx: int,
+                   ts: int = 0, thumb: bool = False):
+    """按需解密合并转发 Rec/Img/{idx}(_t) 为浏览器可读图片字节 → (bytes, mimetype) | None。"""
+    path = locate_rec_image(wxid_full, chat, rec_id, idx, ts=ts, thumb=thumb)
+    if path is None:
+        return None
+    cache_key = f"rec:{wxid_full}:{rec_id}:{idx}:{1 if thumb else 0}:{path.name}"
+    with _IMG_CACHE_LOCK:
+        cached = _IMG_CACHE.get(cache_key)
+        if cached is not None:
+            _IMG_CACHE.move_to_end(cache_key)
+            return cached
+    try:
+        raw = path.read_bytes()
+    except OSError:
+        return None
+    if not raw:
+        return None
+    dec = _decrypt_any(raw, wxid_full)
+    if dec is None:
+        return None
+    body, ctype = dec
+    _img_cache_put(cache_key, body, ctype)
+    return body, ctype
+
+
+def locate_rec_video(wxid_full: str, chat: str, rec_id: str, idx: int, ts: int = 0):
+    """定位合并转发内嵌明文视频 Rec/V/{idx}.mp4。"""
+    if not isinstance(idx, int) or idx < 0 or idx > 9999:
+        return None
+    rdir = locate_rec_dir(wxid_full, chat, rec_id, ts=ts)
+    if rdir is None:
+        return None
+    p = rdir / "V" / f"{idx}.mp4"
+    return p if p.is_file() else None
+
+
+def locate_rec_file(wxid_full: str, chat: str, rec_id: str, idx: int, ts: int = 0):
+    """定位合并转发内嵌文件 Rec/F/{idx}/<原始文件名>。"""
+    if not isinstance(idx, int) or idx < 0 or idx > 9999:
+        return None
+    rdir = locate_rec_dir(wxid_full, chat, rec_id, ts=ts)
+    if rdir is None:
+        return None
+    sub = rdir / "F" / str(idx)
+    if not sub.is_dir():
+        return None
+    try:
+        for item in sorted(sub.iterdir()):
+            if item.is_file() and not item.name.startswith("."):
+                return item
+    except OSError:
+        return None
+    return None
 
 
 def attach_paths(wxid_full: str, chat: str, xml_md5: str,

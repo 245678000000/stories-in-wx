@@ -9,12 +9,53 @@
  * 选中值经 SX.getAccount() 对所有页面可见；切换后当前页面自动重载。
  */
 (function () {
-  const PAGES_BUILTIN = ['chat', 'contacts', 'sns', 'fav', 'stats', 'ai', 'daily', 'export', 'backup', 'cloud', 'mcp', 'logs', 'settings'];
+  const PAGES_BUILTIN = ['chat', 'contacts', 'sns', 'fav', 'stats', 'pay', 'ai', 'daily', 'export', 'backup', 'cloud', 'mcp', 'logs', 'settings'];
   // 静态资源缓存戳（同时作为页面模块的 ?v=）。改了 ui/ 下的 js/css 就 +1，
   // 并同步 siwx/ui/index.html 的 /common.js?v= 与 /app.js?v=（tests/test_version_sync.py 断言两者一致）。
-  const UI_VERSION = '2026120903';
+  const UI_VERSION = '2026121001';
   // 免责声明条款版本：条款有实质更新时改此值，控制台会要求重新确认
   const DISCLAIMER_VERSION = '20260925';
+
+  /* ── 平台识别与快捷键文案适配（Windows 补挂 html.win-app，⌘ → Ctrl+）── */
+  const IS_WIN = Boolean(
+    (window.SIWX_DESKTOP && window.SIWX_DESKTOP.platform === 'win32') ||
+    document.documentElement.classList.contains('win-app') ||
+    /Win/i.test(navigator.platform || '') ||
+    /Windows/i.test(navigator.userAgent || '')
+  );
+  if (IS_WIN) {
+    document.documentElement.classList.add('win-app');
+  }
+
+  function formatShortcutText(text) {
+    if (!IS_WIN || typeof text !== 'string' || text.indexOf('⌘') < 0) return text;
+    return text.replace(/⌘⇧/g, 'Ctrl+Shift+').replace(/⌘/g, 'Ctrl+');
+  }
+
+  function adaptShortcutsInDom(root) {
+    if (!IS_WIN || !root) return;
+    const attrs = ['title', 'aria-label', 'placeholder'];
+    const fixEl = (el) => {
+      if (!el || el.nodeType !== 1) return;
+      for (const a of attrs) {
+        const v = el.getAttribute(a);
+        if (v && v.indexOf('⌘') >= 0) el.setAttribute(a, formatShortcutText(v));
+      }
+    };
+    fixEl(root);
+    if (root.querySelectorAll) {
+      root.querySelectorAll('[title*="⌘"], [aria-label*="⌘"], [placeholder*="⌘"]').forEach(fixEl);
+    }
+    try {
+      const tw = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+      let node;
+      while ((node = tw.nextNode())) {
+        if (node.nodeValue && node.nodeValue.indexOf('⌘') >= 0) {
+          node.nodeValue = formatShortcutText(node.nodeValue);
+        }
+      }
+    } catch (e) { /* 忽略不支持 TreeWalker 的异常场景 */ }
+  }
 
   let pluginPages = [];            // 服务端已按显示条件过滤
   let current = null;              // { name, mod }
@@ -250,6 +291,7 @@
       }
       current = null;
       view.innerHTML = html;
+      adaptShortcutsInDom(view);
     };
     // 切页过渡：View Transitions API（Chrome/Edge 原生，零依赖）；
     // 不支持 / 用户要求减少动态效果时，降级为 CSS 淡入。
@@ -275,6 +317,7 @@
       if (seq !== navSeq) return;            // 模块加载期间导航已切换
       current = { name, mod };
       if (mod.init) await mod.init(view);
+      adaptShortcutsInDom(view);
     } catch (e) {
       view.insertAdjacentHTML('beforeend',
         `<div class="card"><h2>页面脚本错误</h2><p class="dim">${e.message}</p></div>`);
@@ -306,6 +349,7 @@
       ico.className = 'ico';
       ico.textContent = p.icon || '🧩';
       const label = document.createElement('span');
+      label.className = 'nav-label';
       label.textContent = p.title || p.id;
       a.append(ico, label);
       if (p.badge) {
@@ -333,15 +377,119 @@
     if (findPage(currentPageName())) navigate();
   }
 
-  /* 侧栏微信状态 */
-  async function sideStatus() {
-    if (document.hidden) return;             // 后台标签页暂停轮询
+  /* ── 侧栏微信状态 + 后端断连全局自救横幅 ──────────────────────────
+   * /api/status 与 /api/job 均带 in-flight 防重入锁与 8s 超时，防止请求堆叠占死
+   * 浏览器连接池；连续 2 次后端不可达时弹出非阻断顶部横幅，支持「立即重连」。 */
+  let statusInFlight = false;
+  let jobInFlight = false;
+  let offlineStreak = 0;
+  let offlineDismissed = false;
+  let isBackendOffline = false;
+  let reconnecting = false;
+
+  function showOfflineBanner(msg) {
+    const banner = document.getElementById('sx-offline-banner');
+    if (!banner) return;
+    const msgEl = document.getElementById('sx-offline-msg');
+    if (msgEl && msg) msgEl.textContent = msg;
+    if (!offlineDismissed) banner.hidden = false;
+  }
+
+  function hideOfflineBanner() {
+    const banner = document.getElementById('sx-offline-banner');
+    if (banner) banner.hidden = true;
+  }
+
+  function markBackendOnline() {
+    const wasOffline = isBackendOffline;
+    offlineStreak = 0;
+    offlineDismissed = false;
+    isBackendOffline = false;
+    hideOfflineBanner();
+    if (wasOffline) {
+      SX.toast('已重新连接到后端服务');
+      if (!accounts.length) loadAccounts();
+    }
+  }
+
+  function markBackendOffline() {
+    offlineStreak += 1;
+    if (offlineStreak >= 2) {
+      isBackendOffline = true;
+      showOfflineBanner('本地服务暂时无响应，点击功能可能无法生效；请尝试重连，或重新启动 stories-in-wx。');
+    }
+  }
+
+  async function probeBackendHealth() {
     try {
-      const s = await (await fetch('/api/status')).json();
-      document.getElementById('side-wx').textContent =
-        s.wechat_running ? `微信运行中 · ${s.pids.length} 进程` : '微信未运行';
+      await SX.fetchJSON('/api/health', { timeout: 5000 });
+      return true;
     } catch (e) {
-      document.getElementById('side-wx').textContent = '后端离线';
+      // 兼容旧版未实现 /api/health 的后端（HTTP 404），降级探 /api/status
+      if (String(e && e.message || '').indexOf('HTTP 404') >= 0) {
+        try {
+          await SX.fetchJSON('/api/status', { timeout: 5000 });
+          return true;
+        } catch (e2) {
+          return false;
+        }
+      }
+      return false;
+    }
+  }
+
+  function bindOfflineBannerControls() {
+    const retryBtn = document.getElementById('sx-offline-retry');
+    const dismissBtn = document.getElementById('sx-offline-dismiss');
+    if (dismissBtn) {
+      dismissBtn.addEventListener('click', () => {
+        offlineDismissed = true;
+        hideOfflineBanner();
+      });
+    }
+    if (retryBtn) {
+      retryBtn.addEventListener('click', async () => {
+        if (reconnecting) return;
+        reconnecting = true;
+        retryBtn.disabled = true;
+        retryBtn.textContent = '正在重连…';
+        try {
+          const ok = await probeBackendHealth();
+          if (ok) {
+            markBackendOnline();
+            sideStatus(true);
+            sideJob(true);
+          } else {
+            const now = SX.timeStr(Date.now());
+            offlineDismissed = false;
+            showOfflineBanner(`仍无法连接本地后端（${now}），请确认程序未退出或重新启动 stories-in-wx。`);
+          }
+        } finally {
+          reconnecting = false;
+          retryBtn.disabled = false;
+          retryBtn.textContent = '立即重连';
+        }
+      });
+    }
+  }
+
+  /* 侧栏微信状态 */
+  async function sideStatus(force = false) {
+    if ((!force && document.hidden) || statusInFlight) return;   // 后台标签页暂停，且禁止并发堆叠
+    statusInFlight = true;
+    try {
+      const s = await SX.fetchJSON('/api/status', { timeout: 8000 });
+      const wxEl = document.getElementById('side-wx');
+      if (wxEl) {
+        wxEl.textContent = s.wechat_running ? `微信运行中 · ${s.pids.length} 进程` : '微信未运行';
+      }
+      markBackendOnline();
+    } catch (e) {
+      const wxEl = document.getElementById('side-wx');
+      if (wxEl) wxEl.textContent = '后端离线';
+      markBackendOffline();
+    } finally {
+      statusInFlight = false;
     }
   }
 
@@ -381,16 +529,19 @@
     return btn;
   }
 
-  async function sideJob() {
-    if (document.hidden) return;             // 后台标签页暂停轮询（与 sideStatus 一致）
+  async function sideJob(force = false) {
+    if ((!force && document.hidden) || jobInFlight) return;      // 后台暂停且防重入堆叠
     const btn = ensureSideJob();
     if (!btn.isConnected) return;            // 侧栏尚未挂载
+    jobInFlight = true;
     let j;
     try {
-      j = await (await fetch('/api/job')).json();
+      j = await SX.fetchJSON('/api/job', { timeout: 8000 });
     } catch (e) {
       btn.hidden = true;                     // 后端离线：sideStatus 已有提示，不留过期指示
       return;
+    } finally {
+      jobInFlight = false;
     }
     if (j.running) {
       jobWasRunning = true;
@@ -418,11 +569,30 @@
     jobDoneTimer = setTimeout(() => { btn.hidden = true; }, 6000);
   }
 
+  function syncNativeTheme() {
+    const isDark = document.documentElement.dataset.theme === 'dark';
+    const theme = isDark ? 'dark' : 'light';
+    const bg = isDark ? '#131412' : '#f6f6f4';
+    let meta = document.querySelector('meta[name="theme-color"]');
+    if (!meta) {
+      meta = document.createElement('meta');
+      meta.name = 'theme-color';
+      document.head.appendChild(meta);
+    }
+    meta.setAttribute('content', bg);
+    try {
+      window.chrome?.webview?.postMessage({ type: 'theme', theme, bg });
+    } catch (e) { /* 非 WebView2 宿主忽略 */ }
+  }
+
   function initTheme() {
     const saved = localStorage.getItem('siwx-theme');
     if (saved === 'dark' || (!saved && matchMedia('(prefers-color-scheme: dark)').matches)) {
       document.documentElement.dataset.theme = 'dark';
+    } else {
+      document.documentElement.dataset.theme = 'light';
     }
+    syncNativeTheme();
   }
 
   /* ── 首启引导向导（onboarding.js）────────────────────────
@@ -825,13 +995,14 @@
     return btn;
   }
 
-  /* ── 侧边栏收起/展开（记忆状态 + 快捷键 ⌘\）── */
+  /* ── 侧边栏收起/展开（记忆状态 + 快捷键 ⌘\ / Ctrl+\）── */
   const SIDE_COLLAPSED_KEY = 'siwx-side-collapsed';
+  const SIDE_SHORTCUT = IS_WIN ? 'Ctrl+\\' : '⌘\\';
   function applySideCollapsed(collapsed) {
     document.documentElement.classList.toggle('side-collapsed', !!collapsed);
     const btn = document.getElementById('side-toggle');
     if (btn) {
-      btn.title = collapsed ? '展开侧边栏 (⌘\\)' : '收起侧边栏 (⌘\\)';
+      btn.title = collapsed ? `展开侧边栏 (${SIDE_SHORTCUT})` : `收起侧边栏 (${SIDE_SHORTCUT})`;
       btn.setAttribute('aria-label', collapsed ? '展开侧边栏' : '收起侧边栏');
       btn.setAttribute('aria-expanded', collapsed ? 'false' : 'true');
     }
@@ -869,7 +1040,20 @@
     el.dataset.theme = el.dataset.theme === 'dark' ? 'light' : 'dark';
     localStorage.setItem('siwx-theme', el.dataset.theme);
     syncThemeIcon();
+    syncNativeTheme();
   });
+  // 未手动固定主题时，跟随系统深浅色切换并实时通知原生壳标题栏
+  try {
+    const themeMql = matchMedia('(prefers-color-scheme: dark)');
+    const onSysThemeChange = (ev) => {
+      if (localStorage.getItem('siwx-theme')) return;
+      document.documentElement.dataset.theme = ev.matches ? 'dark' : 'light';
+      syncThemeIcon();
+      syncNativeTheme();
+    };
+    if (themeMql.addEventListener) themeMql.addEventListener('change', onSysThemeChange);
+    else if (themeMql.addListener) themeMql.addListener(onSysThemeChange);
+  } catch (e) { /* 忽略不支持监听的环境 */ }
   const accCardBtn = document.getElementById('acc-card');  accCardBtn.addEventListener('click', () => {
     const pop = document.getElementById('acc-pop');
     if (pop && !pop.hidden && pop._close) closeAccPop();
@@ -1019,11 +1203,20 @@
   }
 
   window.addEventListener('hashchange', navigate);
+  adaptShortcutsInDom(document.body);
+  bindOfflineBannerControls();
   ensureSideTour();
   sideStatus();
   sideJob();
   initAutoUpdateWatcher();
   setInterval(() => { sideStatus(); sideJob(); }, 5000);
+  // 窗口恢复可见且此前处于离线状态时，立即静默复探一次实现自动恢复
+  document.addEventListener('visibilitychange', () => {
+    if (!document.hidden && isBackendOffline) { sideStatus(true); sideJob(true); }
+  });
+  window.addEventListener('focus', () => {
+    if (!document.hidden && isBackendOffline) { sideStatus(true); sideJob(true); }
+  });
 
   /* 启动顺序：账号 → 插件菜单 → 首启向导 / 跳过续跑 / 条款更新确认 / 路由。
    * 首启（未完成配置）由全屏向导接管；跳过过引导的用户放行进主界面排障，

@@ -1,15 +1,16 @@
-/* 电影级七幕年度报告前端互动引擎（Wrapped Cinema Stage）
+/* 电影级八幕年度报告前端互动引擎（Wrapped Cinema Stage）
  *
  * 与 siwx/annual_wrapped.py 产出数据结构及 annual_wrapped.css 样式表严格配套：
  *   1. 年度序章：巨幅空心年份 + 滚动里程表数字 + 365 天交互热力图（拖动圈选区间 + 色阶过滤）
  *   2. 昼夜电台：动态天空色温 + 太阳/月亮弧线平移 + 繁星 + 24h 平滑山脉剪影 + 周一至周日切换 + 守夜人
  *   3. 敲字键盘 & 复古磁带：做旧热力机械键盘（悬停看单键次数）+ 名著字数对比 + 双卷轴磁带留言机
  *   4. 关系航线登机牌：深墨绿航站楼 + 头等舱绿色登机牌 + Top10 航线点击预览 + 谁先开口/回复速度跑道
- *   5. 十二个月陪伴墙：网格软木板 + 12 张彩色胶带斜角拍立得卡 + 4 维能力条 + 年度总主演
- *   6. 年度词典 & 表情宇宙：宣纸双页《微信年度词典》交互翻页 + 3D 可点翻表情卡堆 + 146 小黄脸 + 沉睡回温
- *   7. 终章 Bento 典藏海报：苹果 Bento Grid 一屏总览 + 7×24 蓝色作息矩阵 + 朋友圈独家成绩单
+ *   5. 相逢与告别：新增好友 & 最能聊新友 + 新增群聊 & 最活跃新群 + 我删的好友 + 删了我/拒收的好友
+ *   6. 十二个月陪伴墙：网格软木板 + 12 张彩色胶带斜角拍立得卡 + 4 维能力条 + 年度总主演
+ *   7. 年度词典 & 表情宇宙：宣纸双页《微信年度词典》交互翻页 + 3D 可点翻表情卡堆 + 146 小黄脸 + 沉睡回温
+ *   8. 终章 Bento 典藏海报：苹果 Bento Grid 一屏总览 + 社交变迁摘要 + 7×24 蓝色作息矩阵 + 朋友圈独家成绩单
  *
- * 额外内置：右上角「一键隐私打码」「全屏影院模式」「离线独立 7 幕 HTML 年报导出」。
+ * 额外内置：右上角「一键隐私打码」「全屏影院模式」「离线独立 8 幕 HTML 年报导出」「9 张高清 PNG 图集 ZIP」。
  */
 
 const CHAPTERS = [
@@ -17,9 +18,10 @@ const CHAPTERS = [
   { id: 'sky',     short: '02 昼夜',       title: '昼夜电台' },
   { id: 'typing',  short: '03 敲字与声波', title: '敲字键盘 & 磁带' },
   { id: 'airline', short: '04 关系航线',   title: '关系航线登机牌' },
-  { id: 'months',  short: '05 十二月陪伴', title: '十二个月陪伴墙' },
-  { id: 'dict',    short: '06 词典与表情', title: '年度词典 & 表情宇宙' },
-  { id: 'bento',   short: '07 终章海报',   title: '终章 Bento 典藏海报' },
+  { id: 'social',  short: '05 相逢与告别', title: '相逢与告别' },
+  { id: 'months',  short: '06 十二月陪伴', title: '十二个月陪伴墙' },
+  { id: 'dict',    short: '07 词典与表情', title: '年度词典 & 表情宇宙' },
+  { id: 'bento',   short: '08 终章海报',   title: '终章 Bento 典藏海报' },
 ];
 
 const WD_SHORT = ['一', '二', '三', '四', '五', '六', '日'];
@@ -613,7 +615,157 @@ function renderScene4(rep, state, offline) {
   </div>`;
 }
 
-/** 第 5 幕：十二个月彩色胶带陪伴墙 */
+/** 第 5 幕：相逢与告别（年度社交版图变迁） */
+function renderSceneSocial(rep, offline) {
+  const sc = (rep.wrapped || {}).social_changes || {};
+  const nfData = sc.new_friends || {};
+  const ngData = sc.new_groups || {};
+  const dmData = sc.deleted_by_me || {};
+  const dpData = sc.deleted_by_peer || {};
+  const year = rep.year;
+
+  const nfCnt = Number(nfData.count || 0);
+  const nfReadd = Number(nfData.readded_count || 0);
+  const nfTop = nfData.top_chat || null;
+  const nfRest = (nfData.top_list || []).slice(1, 4);
+
+  const ngCnt = Number(ngData.count || 0);
+  const ngJoined = Number(ngData.joined_count || 0);
+  const ngCreated = Number(ngData.created_count || 0);
+  const ngTop = ngData.top_chat || null;
+  const ngRest = (ngData.top_list || []).slice(1, 4);
+  const ngLively = ngData.most_lively || null;
+
+  const dmCnt = Number(dmData.count || 0);
+  const dmTracked = Number(dmData.tracked_count || 0);
+  const dmInferred = Number(dmData.inferred_count || 0);
+  const dmItems = dmData.items || [];
+
+  const dpCnt = Number(dpData.count || 0);
+  const dpActive = Number(dpData.active_count || 0);
+  const dpRec = Number(dpData.recovered_count || 0);
+  const dpItems = dpData.items || [];
+
+  const dmSubParts = [];
+  if (dmTracked > 0) dmSubParts.push(`实时追踪 ${nf(dmTracked)} 位`);
+  if (dmInferred > 0) dmSubParts.push(`当年最后联络后移除 ${nf(dmInferred)} 位`);
+  const dmSubText = dmSubParts.length ? dmSubParts.join(' · ') : '基于通讯录变动与当年私聊记录';
+
+  const dpSubParts = [];
+  if (dpActive > 0) dpSubParts.push(`${nf(dpActive)} 位至今仍单向`);
+  if (dpRec > 0) dpSubParts.push(`${nf(dpRec)} 位后来已重逢`);
+  const dpSubText = dpSubParts.length ? dpSubParts.join(' · ') : '基于私聊朋友验证与拒收系统提示';
+
+  return `<div class="aw-scene">
+    <h2 class="aw-h1">这一年的相逢与告别</h2>
+    <p class="aw-lead">
+      ${year} 年，你在微信里新结识了 <b class="aw-em">${nf(nfCnt)}</b> 位朋友、加入了 <b class="aw-em">${nf(ngCnt)}</b> 个新群聊；
+      ${dmCnt > 0 ? `在人海里挥别了 <b>${nf(dmCnt)}</b> 位好友` : '没有主动删掉过好友'}，${dpCnt > 0 ? `也经历了 <b>${nf(dpCnt)}</b> 次被对方单向删除或拒收的瞬间。` : '且全年未触发过被好友单向删除或拒收。'}
+    </p>
+
+    <div class="aw-soc-grid">
+      <!-- 1. 新增好友 & 最能聊新友 -->
+      <div class="aw-soc-card add-friend">
+        <div class="aw-soc-head">
+          <div>
+            <div class="aw-soc-title">✨ 今年新增好友</div>
+            <div class="aw-soc-sub">${nfReadd > 0 ? `另含 ${nf(nfReadd)} 位老友重逢重加` : '基于加好友系统提示与已通过好友申请'}</div>
+          </div>
+          <div class="aw-soc-num"><span data-odo="${nfCnt}">${nf(nfCnt)}</span><small>位</small></div>
+        </div>
+
+        ${nfTop ? `<div class="aw-soc-champ">
+          ${avatarHtml(rep.account, nfTop.wxid, nfTop.name, 'round', offline)}
+          <div class="aw-soc-champ-main">
+            <div class="aw-soc-champ-k">🏆 新增好友聊得最多</div>
+            <div class="aw-soc-champ-name aw-priv">${esc(nfTop.name)}</div>
+            <div class="aw-soc-champ-meta">${nfTop.met_date ? `${esc(nfTop.met_date)} 相识 · ` : ''}发 ${nf(nfTop.sent)} · 收 ${nf(nfTop.recv)}${nfTop.active_days ? ` · ${nf(nfTop.active_days)} 天` : ''}</div>
+          </div>
+          <div class="aw-soc-champ-val">${nf(nfTop.total)}<small>条消息</small></div>
+        </div>` : `<div class="aw-soc-empty">${nfCnt > 0 ? '今年新加的好友们都比较含蓄，暂未留下私聊对话。' : '今年暂无新增好友记录。'}</div>`}
+
+        ${nfRest.length ? `<div class="aw-soc-rank">${nfRest.map((it, i) => `
+          <div class="aw-soc-rrow">
+            <span class="aw-soc-ridx">#${i + 2}</span>
+            <span class="aw-soc-rnm aw-priv">${esc(it.name)}</span>
+            <span class="aw-soc-rval">${it.met_date ? `${esc(it.met_date)} · ` : ''}<b>${nf(it.total)}</b> 条</span>
+          </div>`).join('')}</div>` : ''}
+      </div>
+
+      <!-- 2. 新增群聊 & 最活跃新群 -->
+      <div class="aw-soc-card add-group">
+        <div class="aw-soc-head">
+          <div>
+            <div class="aw-soc-title">🏠 今年新增群聊</div>
+            <div class="aw-soc-sub">受邀/扫码进群 ${nf(ngJoined)} 个${ngCreated > 0 ? ` · 你发起建群 ${nf(ngCreated)} 个` : ''}</div>
+          </div>
+          <div class="aw-soc-num"><span data-odo="${ngCnt}">${nf(ngCnt)}</span><small>个</small></div>
+        </div>
+
+        ${ngTop ? `<div class="aw-soc-champ">
+          ${avatarHtml(rep.account, ngTop.wxid, ngTop.name, '', offline)}
+          <div class="aw-soc-champ-main">
+            <div class="aw-soc-champ-k">🔥 新增群聊聊得最多</div>
+            <div class="aw-soc-champ-name aw-priv">${esc(ngTop.name)}</div>
+            <div class="aw-soc-champ-meta">${ngTop.joined_date ? `${esc(ngTop.joined_date)} ${ngTop.how === 'created' ? '建群' : '入群'} · ` : ''}你发言 <b>${nf(ngTop.me_count)}</b> 条 · 群内共 ${nf(ngTop.total)} 条</div>
+          </div>
+          <div class="aw-soc-champ-val">${nf(ngTop.me_count > 0 ? ngTop.me_count : ngTop.total)}<small>${ngTop.me_count > 0 ? '条你发言' : '条群消息'}</small></div>
+        </div>` : `<div class="aw-soc-empty">${ngCnt > 0 ? '今年新进的群聊目前还很安静。' : '今年暂无新增群聊记录。'}</div>`}
+
+        ${ngRest.length ? `<div class="aw-soc-rank">${ngRest.map((it, i) => `
+          <div class="aw-soc-rrow">
+            <span class="aw-soc-ridx">#${i + 2}</span>
+            <span class="aw-soc-rnm aw-priv">${esc(it.name)}</span>
+            <span class="aw-soc-rval">我发 <b>${nf(it.me_count)}</b> · 共 ${nf(it.total)}</span>
+          </div>`).join('')}</div>` : ''}
+
+        ${ngLively ? `<div class="aw-soc-lively">📢 群内最热闹新群：<b class="aw-priv">${esc(ngLively.name)}</b>（累计 ${nf(ngLively.total)} 条消息）</div>` : ''}
+      </div>
+
+      <!-- 3. 今年我删的好友 -->
+      <div class="aw-soc-card del-me">
+        <div class="aw-soc-head">
+          <div>
+            <div class="aw-soc-title">🍂 今年我删的好友</div>
+            <div class="aw-soc-sub">${esc(dmSubText)}</div>
+          </div>
+          <div class="aw-soc-num"><span data-odo="${dmCnt}">${nf(dmCnt)}</span><small>位</small></div>
+        </div>
+
+        ${dmItems.length ? `<div class="aw-soc-chips">${dmItems.slice(0, 8).map(it => `
+          <span class="aw-soc-chip">
+            <b class="aw-priv">${esc(it.name)}</b>
+            <small>${esc(it.date || '')}${it.msg_count ? ` · ${nf(it.msg_count)}条` : ''}</small>
+          </span>`).join('')}</div>` : `<div class="aw-soc-empty">这一年没有主动删掉好友，每一段联结都好好留着。</div>`}
+
+        ${dmCnt > 8 ? `<div class="aw-soc-foot-note">另有 ${nf(dmCnt - 8)} 位未在此展开，完整名单与共同群找回线索可在「通讯录 → 曾经的好友」查看。</div>` : (dmCnt > 0 ? `<div class="aw-soc-foot-note">说明：微信不存历史删除时间，未开启实时追踪前以「当年最后联络后已移出好友列表」为准。</div>` : '')}
+      </div>
+
+      <!-- 4. 今年删了我 / 拒收我的好友 -->
+      <div class="aw-soc-card del-peer">
+        <div class="aw-soc-head">
+          <div>
+            <div class="aw-soc-title">💔 删了我 / 拒收我的好友</div>
+            <div class="aw-soc-sub">${esc(dpSubText)}</div>
+          </div>
+          <div class="aw-soc-num"><span data-odo="${dpCnt}">${nf(dpCnt)}</span><small>位</small></div>
+        </div>
+
+        ${dpItems.length ? `<div class="aw-soc-peer-list">${dpItems.map(it => `
+          <div class="aw-soc-peer-row${it.recovered ? ' recovered' : ''}">
+            ${avatarHtml(rep.account, it.wxid, it.name, 'round', offline)}
+            <div class="aw-soc-peer-main">
+              <div class="aw-soc-peer-name aw-priv">${esc(it.name)}</div>
+              <div class="aw-soc-peer-meta">${esc(it.event_date)} · ${it.kind === 'blocked' ? '消息被对方拒收（拉黑）' : '发消息触发朋友验证'}${it.year_msg_count ? ` · 当年聊过 ${nf(it.year_msg_count)} 条` : ''}</div>
+            </div>
+            <span class="aw-soc-badge ${it.recovered ? 'rec' : 'active'}">${it.recovered ? (it.recovered_date ? `${esc(it.recovered_date)} 已重逢` : '后来已重逢') : (it.kind === 'blocked' ? '被对方拒收' : '至今仍单向')}</span>
+          </div>`).join('')}</div>` : `<div class="aw-soc-empty">今年没有触发过被好友单向删除或拒收的提示，全员双向奔赴 💚</div>`}
+      </div>
+    </div>
+  </div>`;
+}
+
+/** 第 6 幕：十二个月彩色胶带陪伴墙 */
 function renderScene5(rep, offline) {
   const mc = (rep.wrapped || {}).monthly_companions || {};
   const months = mc.months || [];
@@ -829,17 +981,19 @@ function renderScene6(rep, state, offline) {
   </div>`;
 }
 
-/** 第 7 幕：终章 Bento 典藏海报 */
+/** 第 8 幕：终章 Bento 典藏海报 */
 function renderScene7(rep, state, offline) {
   const w = rep.wrapped || {};
   const ov = w.overview || {};
   const sc = w.schedule || {};
   const tp = w.typing || {};
   const air = w.airline || {};
+  const soc = w.social_changes || null;
   const mc = w.monthly_companions || {};
   const dict = w.dictionary || {};
   const em = w.emoji_universe || {};
   const sns = rep.sns || {};
+  const pay = rep.pay || {};
   const p = rep.persona || {};
 
   // 7×24 蓝色作息切片矩阵
@@ -974,7 +1128,45 @@ function renderScene7(rep, state, offline) {
         ${sns.available ? `<div class="aw-bc-sub" style="margin-top:auto">🌅 朋友圈发 <b>${nf(sns.my_posts)}</b> 条 · 获 <b>${nf(sns.my_likes_received)}</b> 赞${topLiker ? ` · 点赞王 <b class="aw-priv">${esc(topLiker.name)}</b>` : ''}</div>` : ''}
       </div>
 
-      <!-- 行 5：年度荣誉带 -->
+      <!-- 行 5：年度社交版图变迁 -->
+      ${soc ? (() => {
+        const snf = soc.new_friends || {};
+        const sng = soc.new_groups || {};
+        const sdm = soc.deleted_by_me || {};
+        const sdp = soc.deleted_by_peer || {};
+        const dpNames = (sdp.items || []).slice(0, 3).map(x => x.name).join('、');
+        const dmNames = (sdm.items || []).slice(0, 2).map(x => x.name).join('、');
+        return `<div class="aw-bc span-12">
+          <div class="aw-bc-h">
+            <span>🧭 ${rep.year} 社交版图变迁 · 相逢与告别</span>
+            <span>新好友 +${nf(snf.count)} · 新群聊 +${nf(sng.count)} · 我删 ${nf(sdm.count)} 位 · 被删/拒收 ${nf(sdp.count)} 位</span>
+          </div>
+          <div class="aw-bento-soc">
+            <div class="aw-bsoc-cell">
+              <div class="aw-bsoc-k">✨ 新增好友</div>
+              <div class="aw-bsoc-v">+${nf(snf.count)} 位</div>
+              <div class="aw-bsoc-s">${snf.top_chat ? `最能聊：<b class="aw-priv">${esc(snf.top_chat.name)}</b>（${nf(snf.top_chat.total)}）` : '暂无新友私聊'}</div>
+            </div>
+            <div class="aw-bsoc-cell">
+              <div class="aw-bsoc-k">🏠 新增群聊</div>
+              <div class="aw-bsoc-v">+${nf(sng.count)} 个</div>
+              <div class="aw-bsoc-s">${sng.top_chat ? `最活跃：<b class="aw-priv">${esc(sng.top_chat.name)}</b>（发 ${nf(sng.top_chat.me_count)}）` : '暂无新群发言'}</div>
+            </div>
+            <div class="aw-bsoc-cell amber">
+              <div class="aw-bsoc-k">🍂 我删好友</div>
+              <div class="aw-bsoc-v">${nf(sdm.count)} 位</div>
+              <div class="aw-bsoc-s">${dmNames ? `<span class="aw-priv">${esc(dmNames)}</span>${(sdm.count || 0) > 2 ? ' 等' : ''}` : '全年未删好友'}</div>
+            </div>
+            <div class="aw-bsoc-cell${(sdp.count || 0) > 0 ? ' warn' : ''}">
+              <div class="aw-bsoc-k">💔 删了我 / 拒收</div>
+              <div class="aw-bsoc-v">${nf(sdp.count)} 位</div>
+              <div class="aw-bsoc-s">${dpNames ? `<span class="aw-priv">${esc(dpNames)}</span>${(sdp.count || 0) > 3 ? ' 等' : ''}` : '全年双向奔赴零失联'}</div>
+            </div>
+          </div>
+        </div>`;
+      })() : ''}
+
+      <!-- 行 6：年度荣誉带 -->
       <div class="aw-bc span-12" style="padding:10px 14px">
         <div class="aw-honor-strip">
           <span style="font-size:11.5px;font-weight:800;color:#07944a">🏆 年度荣誉勋章</span>
@@ -985,6 +1177,42 @@ function renderScene7(rep, state, offline) {
           ${(p.tags || []).slice(0, 3).map(t => `<span class="aw-honor-item">${esc(t)}</span>`).join('')}
         </div>
       </div>
+
+      ${pay.available ? (() => {
+        const pf = (v) => '¥' + (Number(v) || 0).toLocaleString('zh-CN', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+        const topCats = (pay.top_categories || []).slice(0, 3);
+        const tm = pay.top_merchant;
+        const pm = pay.peak_month;
+        const mx = pay.max_single;
+        return `<div class="aw-bc span-12">
+          <div class="aw-bc-h">
+            <span>💰 ${rep.year} 微信消费账单高光</span>
+            <span>共 ${nf(pay.expense_count)} 笔支出${pay.refund > 0 ? ` · 商户退款 ${pf(pay.refund)}` : ''}${pm ? ` · 峰值 ${pm.month} 月 (${pf(pm.amount)})` : ''}</span>
+          </div>
+          <div class="aw-bento-soc">
+            <div class="aw-bsoc-cell">
+              <div class="aw-bsoc-k">💳 全年净消费</div>
+              <div class="aw-bsoc-v aw-priv">${pf(pay.net_expense)}</div>
+              <div class="aw-bsoc-s">${pay.income > 0 ? `全年入账 <b class="aw-priv">${pf(pay.income)}</b>` : `共 ${nf(pay.expense_count)} 笔`}</div>
+            </div>
+            <div class="aw-bsoc-cell">
+              <div class="aw-bsoc-k">🎯 头号消费用途</div>
+              <div class="aw-bsoc-v">${topCats[0] ? `${esc(topCats[0].icon)} ${esc(topCats[0].label)}` : '—'}</div>
+              <div class="aw-bsoc-s">${topCats[0] ? `占 ${topCats[0].share}% · <span class="aw-priv">${pf(topCats[0].amount)}</span>` : '暂无分类'}</div>
+            </div>
+            <div class="aw-bsoc-cell">
+              <div class="aw-bsoc-k">🏪 花钱最多去处</div>
+              <div class="aw-bsoc-v aw-priv" style="font-size:14px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${tm ? esc(tm.merchant) : '—'}</div>
+              <div class="aw-bsoc-s">${tm ? `${nf(tm.count)} 笔 · <b class="aw-priv">${pf(tm.amount)}</b>` : '—'}</div>
+            </div>
+            <div class="aw-bsoc-cell amber">
+              <div class="aw-bsoc-k">🔥 年度最大单笔</div>
+              <div class="aw-bsoc-v aw-priv">${mx ? pf(mx.amount) : '—'}</div>
+              <div class="aw-bsoc-s">${mx ? `<span class="aw-priv">${esc(mx.merchant)}</span>（${esc(mx.date)}）` : '—'}</div>
+            </div>
+          </div>
+        </div>`;
+      })() : ''}
 
       ${sns.available && ((sns.top_posts || []).length || (sns.locations || []).length) ? `
       <div class="aw-bc span-12">
@@ -1035,8 +1263,9 @@ export function mountWrappedAnnual(container, report, opts = {}) {
       return skyThemeForHour(pk);
     }
     if (state.scene === 3) return 'theme-dark';
-    if (state.scene === 4) return 'theme-board';
-    if (state.scene === 6) return 'theme-bento';
+    if (state.scene === 4) return 'theme-social';
+    if (state.scene === 5) return 'theme-board';
+    if (state.scene === 7) return 'theme-bento';
     return '';
   }
 
@@ -1050,13 +1279,14 @@ export function mountWrappedAnnual(container, report, opts = {}) {
     else if (state.scene === 1) bodyHtml = renderScene2(report, state, offline);
     else if (state.scene === 2) bodyHtml = renderScene3(report, state);
     else if (state.scene === 3) bodyHtml = renderScene4(report, state, offline);
-    else if (state.scene === 4) bodyHtml = renderScene5(report, offline);
-    else if (state.scene === 5) bodyHtml = renderScene6(report, state, offline);
+    else if (state.scene === 4) bodyHtml = renderSceneSocial(report, offline);
+    else if (state.scene === 5) bodyHtml = renderScene5(report, offline);
+    else if (state.scene === 6) bodyHtml = renderScene6(report, state, offline);
     else bodyHtml = renderScene7(report, state, offline);
 
     container.innerHTML = `<section class="${cls}" id="aw-stage">
       <header class="aw-topbar">
-        <nav class="aw-chapters" aria-label="年度报告七幕导览">
+        <nav class="aw-chapters" aria-label="年度报告八幕导览">
           ${CHAPTERS.map((ch, i) => `
             <button type="button" class="aw-chap-pill${i === state.scene ? ' on' : ''}" data-chap="${i}">${esc(ch.short)}</button>
           `).join('')}
@@ -1068,8 +1298,8 @@ export function mountWrappedAnnual(container, report, opts = {}) {
           <button type="button" class="aw-top-btn${state.fullscreen ? ' on' : ''}" id="aw-btn-fs" title="切换全屏影院沉浸模式（Esc 退出）">
             ${state.fullscreen ? '✕ 退出全屏' : '⛶ 全屏影院'}
           </button>
-          ${offline ? '' : '<button type="button" class="aw-top-btn" id="aw-btn-exp-img" title="将 7 幕全部画卷 + 完整长图导出为 8 张高清 PNG 压缩包 (ZIP)">🖼️ 导出图集 ZIP</button>'}
-          ${offline ? '' : '<button type="button" class="aw-top-btn" id="aw-btn-exp" title="导出独立 7 幕离线 HTML 纪念册">⬇ 离线 HTML</button>'}
+          ${offline ? '' : '<button type="button" class="aw-top-btn" id="aw-btn-exp-img" title="将 8 幕全部画卷 + 完整长图导出为 9 张高清 PNG 压缩包 (ZIP)">🖼️ 导出图集 ZIP</button>'}
+          ${offline ? '' : '<button type="button" class="aw-top-btn" id="aw-btn-exp" title="导出独立 8 幕离线 HTML 纪念册">⬇ 离线 HTML</button>'}
         </div>
       </header>
 
@@ -1242,8 +1472,8 @@ export function mountWrappedAnnual(container, report, opts = {}) {
       });
     }
 
-    // 第 6 幕：词典翻页 + 3D 表情卡堆切牌 + 表情榜单标签切换
-    if (state.scene === 5) {
+    // 第 7 幕：词典翻页 + 3D 表情卡堆切牌 + 表情榜单标签切换
+    if (state.scene === 6) {
       container.querySelectorAll('.aw-dict-row[data-didx]').forEach(btn => {
         btn.addEventListener('click', () => {
           const idx = Number(btn.dataset.didx);
@@ -1284,7 +1514,7 @@ export function mountWrappedAnnual(container, report, opts = {}) {
   render();
 }
 
-/* ── 独立自包含离线 7 幕 HTML 纪念册导出 ─────────────────── */
+/* ── 独立自包含离线 8 幕 HTML 纪念册导出 ─────────────────── */
 
 export async function exportWrappedAnnualHtml(report) {
   const toast = (window.SX && window.SX.toast) ? window.SX.toast : () => {};
@@ -1319,7 +1549,7 @@ export async function exportWrappedAnnualHtml(report) {
 
   const html = `<!DOCTYPE html>
 <html lang="zh-CN"><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>${year} 微信记忆 · 电影级七幕年度报告 · ${owner}</title>
+<title>${year} 微信记忆 · 电影级八幕年度报告 · ${owner}</title>
 <style>
   :root{--line:#e3e7e3}
   *{box-sizing:border-box}
@@ -1343,13 +1573,13 @@ ${inlineJs}
   const blob = new Blob([html], { type: 'text/html;charset=utf-8' });
   const a = document.createElement('a');
   a.href = URL.createObjectURL(blob);
-  a.download = `微信年度报告_${year}_七幕典藏版.html`;
+  a.download = `微信年度报告_${year}_八幕典藏版.html`;
   a.click();
   URL.revokeObjectURL(a.href);
-  toast(`已导出 ${year} 离线七幕年度报告 HTML`);
+  toast(`已导出 ${year} 离线八幕年度报告 HTML`);
 }
 
-/* ── 全套 8 张 2x 高清 PNG 图片集 (ZIP) 导出 ──────────────── */
+/* ── 全套 9 张 2x 高清 PNG 图片集 (ZIP) 导出 ──────────────── */
 
 function sceneThemeForExport(sceneIdx, report) {
   if (sceneIdx === 1) {
@@ -1359,8 +1589,9 @@ function sceneThemeForExport(sceneIdx, report) {
     return skyThemeForHour(pk);
   }
   if (sceneIdx === 3) return 'theme-dark';
-  if (sceneIdx === 4) return 'theme-board';
-  if (sceneIdx === 6) return 'theme-bento';
+  if (sceneIdx === 4) return 'theme-social';
+  if (sceneIdx === 5) return 'theme-board';
+  if (sceneIdx === 7) return 'theme-bento';
   return '';
 }
 
@@ -1391,6 +1622,7 @@ function buildExportSlides(report, privacy) {
     () => renderScene2(report, exportState, false),
     () => renderScene3(report, exportState),
     () => renderScene4(report, exportState, false),
+    () => renderSceneSocial(report, false),
     () => renderScene5(report, false),
     () => renderScene6(report, exportState, false),
     () => renderScene7(report, exportState, false),
@@ -1446,11 +1678,11 @@ function buildExportSlides(report, privacy) {
     probe.remove();
   }
 
-  // 第 8 张：全部七幕纵向典藏长图
+  // 第 9 张：全部八幕纵向典藏长图
   const fullHeight = Math.min(15500, Math.max(2400, sumStageHeight + (CHAPTERS.length - 1) * 20 + 48));
   slides.push({
-    filename: `08_${year}完整七幕典藏长图.png`,
-    title: `${year} 完整七幕典藏长图`,
+    filename: `09_${year}完整八幕典藏长图.png`,
+    title: `${year} 完整八幕典藏长图`,
     html: `<div class="aw-shot-stack">${allStageHtmls.join('')}</div>`,
     width: canvasWidth,
     height: fullHeight,
@@ -1477,7 +1709,7 @@ export async function exportWrappedAnnualImagesZip(report, opts = {}) {
     document.getElementById('aw-btn-exp-img'),
   ].filter(Boolean);
   const origTexts = btns.map(b => b.textContent);
-  btns.forEach(b => { b.disabled = true; b.textContent = '⏳ 渲染 8 张高清图中…'; });
+  btns.forEach(b => { b.disabled = true; b.textContent = '⏳ 渲染 9 张高清图中…'; });
 
   try {
     let cssText = '';

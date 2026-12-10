@@ -74,7 +74,36 @@ def _sns_db_path(account: str) -> Path | None:
     return p if p.is_file() else None
 
 
+def _sqlite_ro_uri(path: Path) -> str:
+    """构造安全的只读 SQLite file URI，避免路径含 #/?/% 时打开失败。"""
+    return Path(path).resolve().as_uri() + "?mode=ro"
+
+
+def _open_rw_db(path: Path) -> sqlite3.Connection:
+    conn = sqlite3.connect(path, timeout=5.0)
+    try:
+        conn.execute("PRAGMA journal_mode=WAL")
+        conn.execute("PRAGMA busy_timeout=5000")
+    except sqlite3.Error:
+        pass
+    return conn
+
+
+def _open_ro_db(path: Path) -> sqlite3.Connection:
+    conn = sqlite3.connect(_sqlite_ro_uri(path), uri=True, timeout=5.0)
+    try:
+        conn.execute("PRAGMA busy_timeout=5000")
+    except sqlite3.Error:
+        pass
+    return conn
+
+
 def _init_db(conn: sqlite3.Connection) -> None:
+    try:
+        conn.execute("PRAGMA journal_mode=WAL")
+        conn.execute("PRAGMA busy_timeout=5000")
+    except sqlite3.Error:
+        pass
     conn.executescript("""
         CREATE TABLE IF NOT EXISTS archived_posts (
             tid INTEGER PRIMARY KEY,
@@ -271,7 +300,7 @@ def _save_post_media_sync(account: str, cfg: dict[str, Any], *, max_posts: int =
     live_cache = (acc_dir / "sns_media") if acc_dir else None
 
     with _LOCK:
-        with contextlib.closing(sqlite3.connect(db_file)) as conn:
+        with contextlib.closing(_open_rw_db(db_file)) as conn:
             _init_db(conn)
             pending = conn.execute(
                 "SELECT tid, content, media_total, media_saved FROM archived_posts "
@@ -308,7 +337,7 @@ def _save_post_media_sync(account: str, cfg: dict[str, Any], *, max_posts: int =
             items = _count_media_items(blob, cfg)
             if not items:
                 with _LOCK:
-                    with contextlib.closing(sqlite3.connect(db_file)) as conn:
+                    with contextlib.closing(_open_rw_db(db_file)) as conn:
                         conn.execute(
                             "UPDATE archived_posts SET media_total=0, media_saved=0 WHERE tid=?",
                             (tid,),
@@ -333,7 +362,7 @@ def _save_post_media_sync(account: str, cfg: dict[str, Any], *, max_posts: int =
                         fail_total += 1
 
             with _LOCK:
-                with contextlib.closing(sqlite3.connect(db_file)) as conn:
+                with contextlib.closing(_open_rw_db(db_file)) as conn:
                     conn.execute(
                         "UPDATE archived_posts SET media_total=?, media_saved=? WHERE tid=?",
                         (len(items), saved_here, tid),
@@ -413,7 +442,12 @@ def _notify_new_posts(account: str, new_posts: list[tuple[int, str, int, bytes]]
     title = f"特别关注发朋友圈了 · {who}"
     body = snippet if len(recent) == 1 else f"{snippet}（共捕获 {len(recent)} 条新动态，已自动永久留档）"
     try:
-        live_alerts._send_desktop_notification(title, body)
+        live_alerts.send_system_notification(
+            title=title,
+            subtitle="朋友圈永久留档",
+            body=body,
+            sound=True,
+        )
     except Exception:
         pass
 
@@ -450,7 +484,7 @@ def sync_account(
     # 1. 只读扫描当前 sns.db 命中监控名单的动态
     live_rows: list[tuple[int, str, int, bytes]] = []
     try:
-        with contextlib.closing(sqlite3.connect(f"file:{live_db}?mode=ro", uri=True)) as lcon:
+        with contextlib.closing(_open_ro_db(live_db)) as lcon:
             lcon.text_factory = bytes
             if mode == "all":
                 sql = "SELECT tid, user_name, content FROM SnsTimeLine ORDER BY tid DESC"
@@ -482,7 +516,7 @@ def sync_account(
     live_tids = {r[0] for r in live_rows}
 
     with _LOCK:
-        with contextlib.closing(sqlite3.connect(db_file)) as aconn:
+        with contextlib.closing(_open_rw_db(db_file)) as aconn:
             _init_db(aconn)
             existing: dict[int, tuple[int, int, int, int]] = {}
             for tid, clen, miss, msav in aconn.execute(
@@ -601,7 +635,7 @@ def get_status(account: str) -> dict[str, Any]:
 
     if db_file.is_file():
         try:
-            with contextlib.closing(sqlite3.connect(f"file:{db_file}?mode=ro", uri=True)) as conn:
+            with contextlib.closing(_open_ro_db(db_file)) as conn:
                 row = conn.execute(
                     "SELECT COUNT(*), "
                     "COALESCE(SUM(CASE WHEN missing_from_live=1 THEN 1 ELSE 0 END), 0), "
@@ -693,7 +727,7 @@ def query_archived_rows(
         sql += " LIMIT ?"
         args.append(int(limit))
     try:
-        with contextlib.closing(sqlite3.connect(f"file:{db_file}?mode=ro", uri=True)) as conn:
+        with contextlib.closing(_open_ro_db(db_file)) as conn:
             conn.text_factory = bytes
             out: list[tuple[int, str, bytes, int, int]] = []
             for tid, who_b, blob, miss, fseen in conn.execute(sql, args):
@@ -715,7 +749,7 @@ def get_archived_meta_map(account: str, tids: list[int]) -> dict[int, tuple[int,
         return {}
     out: dict[int, tuple[int, int]] = {}
     try:
-        with contextlib.closing(sqlite3.connect(f"file:{db_file}?mode=ro", uri=True)) as conn:
+        with contextlib.closing(_open_ro_db(db_file)) as conn:
             for i in range(0, len(tids), 400):
                 chunk = [int(x) for x in tids[i:i + 400]]
                 marks = ",".join("?" * len(chunk))
@@ -737,7 +771,7 @@ def get_archived_detail(account: str, tid: int) -> tuple[int, str, bytes, int, i
     if not db_file.is_file():
         return None
     try:
-        with contextlib.closing(sqlite3.connect(f"file:{db_file}?mode=ro", uri=True)) as conn:
+        with contextlib.closing(_open_ro_db(db_file)) as conn:
             conn.text_factory = bytes
             row = conn.execute(
                 "SELECT tid, user_name, content, missing_from_live, first_seen_at "
@@ -761,7 +795,7 @@ def iter_archived_authors(account: str) -> list[dict[str, Any]]:
     if not db_file.is_file():
         return []
     try:
-        with contextlib.closing(sqlite3.connect(f"file:{db_file}?mode=ro", uri=True)) as conn:
+        with contextlib.closing(_open_ro_db(db_file)) as conn:
             rows = conn.execute(
                 "SELECT user_name, COUNT(*) AS n, MIN(ts), MAX(ts), "
                 "COALESCE(SUM(CASE WHEN missing_from_live=1 THEN 1 ELSE 0 END), 0) "

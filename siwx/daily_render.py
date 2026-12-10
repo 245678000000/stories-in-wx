@@ -24,6 +24,12 @@ _SCRIPT_TAG_RE = re.compile(r"<\s*script\b[^>]*>.*?<\s*/\s*script\s*>", re.I | r
 _EVENT_ATTR_RE = re.compile(r"\s+on[a-z]+\s*=", re.I)
 
 
+def _no_window_kwargs() -> dict:
+    if platform.system() == "Windows":
+        return {"creationflags": getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000)}
+    return {}
+
+
 def find_headless_browser() -> str | None:
     """跨平台自动探测本机可用于无头截图的 Chromium 内核浏览器。"""
     env_path = (os.environ.get("SIWX_CHROME_PATH") or "").strip()
@@ -117,36 +123,42 @@ def render_html_to_png(
 
     safe_html = _sanitize_static_html(html_doc)
 
-    with tempfile.TemporaryDirectory(prefix="siwx_dr_png_") as td:
+    with tempfile.TemporaryDirectory(prefix="siwx_dr_png_", ignore_cleanup_errors=True) as td:
         tmp_dir = Path(td)
         html_path = tmp_dir / "report.html"
         png_path = tmp_dir / "report.png"
         html_path.write_text(safe_html, encoding="utf-8")
 
-        cmd = [
-            browser,
-            "--headless=new",
-            "--disable-gpu",
-            "--no-sandbox",
-            "--disable-extensions",
-            "--no-first-run",
-            "--hide-scrollbars",
-            f"--force-device-scale-factor={dpr}",
-            f"--window-size={w},{h}",
-            f"--screenshot={png_path}",
-            html_path.as_uri(),
-        ]
-        try:
-            proc = subprocess.run(
-                cmd,
-                capture_output=True,
-                text=True,
-                timeout=30,
-            )
-        except subprocess.TimeoutExpired as e:
-            raise RuntimeError("渲染高清长图超时，请稍后重试或改用导出 HTML") from e
-        except OSError as e:
-            raise RuntimeError(f"调用浏览器渲染失败：{e}") from e
+        # 独立临时 --user-data-dir，避免 Windows 下与已打开的 Edge/Chrome 冲突或挂起
+        with tempfile.TemporaryDirectory(prefix="siwx_chrome_", ignore_cleanup_errors=True) as chrome_dir:
+            cmd = [
+                browser,
+                "--headless=new",
+                "--disable-gpu",
+                "--no-sandbox",
+                "--disable-extensions",
+                "--no-first-run",
+                "--hide-scrollbars",
+                f"--user-data-dir={chrome_dir}",
+                f"--force-device-scale-factor={dpr}",
+                f"--window-size={w},{h}",
+                f"--screenshot={png_path}",
+                html_path.as_uri(),
+            ]
+            try:
+                proc = subprocess.run(
+                    cmd,
+                    capture_output=True,
+                    text=True,
+                    encoding="utf-8",
+                    errors="replace",
+                    timeout=30,
+                    **_no_window_kwargs(),
+                )
+            except subprocess.TimeoutExpired as e:
+                raise RuntimeError("渲染高清长图超时，请稍后重试或改用导出 HTML") from e
+            except OSError as e:
+                raise RuntimeError(f"调用浏览器渲染失败：{e}") from e
 
         if not png_path.is_file() or png_path.stat().st_size < 128:
             err_tail = (proc.stderr or proc.stdout or "").strip()[-240:]
@@ -164,7 +176,7 @@ def copy_png_to_clipboard(png_bytes: bytes) -> None:
         raise ValueError("无效的 PNG 图片数据")
 
     sys_name = platform.system()
-    with tempfile.TemporaryDirectory(prefix="siwx_dr_clip_") as td:
+    with tempfile.TemporaryDirectory(prefix="siwx_dr_clip_", ignore_cleanup_errors=True) as td:
         png_path = Path(td) / "daily_report.png"
         png_path.write_bytes(png_bytes)
 
@@ -175,6 +187,8 @@ def copy_png_to_clipboard(png_bytes: bytes) -> None:
                 ["osascript", "-e", script],
                 capture_output=True,
                 text=True,
+                encoding="utf-8",
+                errors="replace",
                 timeout=10,
             )
             if r.returncode != 0:
@@ -194,7 +208,10 @@ def copy_png_to_clipboard(png_bytes: bytes) -> None:
                 ["powershell", "-NoProfile", "-STA", "-Command", ps],
                 capture_output=True,
                 text=True,
+                encoding="utf-8",
+                errors="replace",
                 timeout=12,
+                **_no_window_kwargs(),
             )
             if r.returncode != 0:
                 raise RuntimeError(f"写入 Windows 剪贴板失败：{(r.stderr or '').strip() or '未知错误'}")

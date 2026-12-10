@@ -1,0 +1,167 @@
+<div class="pay-page" id="pay-root">
+  <header class="pay-head">
+    <div class="pay-title-wrap">
+      <h1>消费账本</h1>
+      <div class="pay-live-sub" id="pay-meta">纯本地解析微信支付凭证与好友转账 · 实时自动监控</div>
+    </div>
+    <div class="pay-ops">
+      <button type="button" class="btn btn-sm" id="pay-btn-budget" title="设置每日/每月消费预算与超支桌面提醒">预算提醒</button>
+      <button type="button" class="btn btn-sm" id="pay-btn-import" title="导入微信手机端导出的官方账单 CSV / XLSX，补齐红包与更早历史">导入账单</button>
+      <input type="file" id="pay-import-file" accept=".csv,.xlsx,text/csv,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" hidden>
+      <button type="button" class="btn btn-sm" id="pay-btn-export" title="导出当前筛选区间的账单明细 (CSV)">导出 CSV</button>
+      <button type="button" class="btn btn-sm" id="pay-btn-priv" title="模糊金额与商户名，方便公共场合查看或截图">隐私打码</button>
+      <button type="button" class="btn btn-sm" id="pay-btn-refresh">刷新</button>
+    </div>
+  </header>
+
+  <div class="pay-empty hidden" id="pay-empty"></div>
+
+  <div class="pay-content" id="pay-content">
+    <!-- 顶部 4 张核心实时监控 KPI 卡 -->
+    <section class="pay-kpis" id="pay-kpis"></section>
+
+    <!-- 时间区间切换 + 含转账开关 -->
+    <section class="pay-toolbar">
+      <div class="pay-ranges" id="pay-ranges" role="tablist" aria-label="账单时间区间"></div>
+      <div class="pay-custom hidden" id="pay-custom">
+        <input type="date" id="pay-start" class="pay-date-in" aria-label="开始日期">
+        <span class="pay-sep">至</span>
+        <input type="date" id="pay-end" class="pay-date-in" aria-label="结束日期">
+        <button type="button" class="btn btn-sm btn-primary" id="pay-custom-go">查看</button>
+      </div>
+      <label class="pay-tr-toggle" title="关闭后仅统计微信支付商户消费与自动扣费，不计好友转账">
+        <input type="checkbox" id="pay-inc-tr" checked>
+        <span>计入好友转账</span>
+      </label>
+    </section>
+
+    <!-- 一句话智能消费洞察 -->
+    <section class="pay-insight" id="pay-insight"></section>
+
+    <!-- 可视化分析双栏区 -->
+    <section class="pay-charts">
+      <div class="pay-card">
+        <div class="pay-card-head">
+          <h2>主要消费用途分布</h2>
+          <span class="pay-hint" id="pay-cat-hint">点击分类可联动筛选下方明细</span>
+        </div>
+        <div id="pay-donut-box"></div>
+      </div>
+
+      <div class="pay-card">
+        <div class="pay-card-head">
+          <h2 id="pay-trend-title">消费趋势</h2>
+          <span class="pay-hint" id="pay-trend-hint"></span>
+        </div>
+        <div id="pay-trend-box"></div>
+        <div class="pay-max-bar hidden" id="pay-max-bar"></div>
+      </div>
+    </section>
+
+    <!-- 商户排行 & 支付渠道 -->
+    <section class="pay-subgrid">
+      <div class="pay-card">
+        <div class="pay-card-head">
+          <h2>消费最多去处 Top 10</h2>
+          <span class="pay-hint">点击商户名可筛选全部流水</span>
+        </div>
+        <div id="pay-merchants-box"></div>
+      </div>
+
+      <div class="pay-card">
+        <div class="pay-card-head">
+          <h2>支付方式与资金说明</h2>
+          <span class="pay-hint" id="pay-src-hint"></span>
+        </div>
+        <div id="pay-methods-box"></div>
+        <div class="pay-note-box">
+          <b>口径说明：</b>自动监控覆盖「微信支付」官方凭证（扫码付款、外卖网购、免密扣费、退款、提现）与私聊已收款转账；
+          微信普通红包卡片本地不保存金额，如需补齐普通红包或更早年份，可点右上角 <b>「导入官方账单」</b> 一键合并（自动按单号去重）。
+        </div>
+      </div>
+    </section>
+
+    <!-- 全量可筛选账单明细 -->
+    <section class="pay-card pay-list-card">
+      <div class="pay-list-head">
+        <div class="pay-list-title">
+          <h2>账单明细</h2>
+          <span class="pay-count-badge" id="pay-list-count">0 笔</span>
+          <span class="pay-filter-tag hidden" id="pay-active-filter"></span>
+        </div>
+        <div class="pay-filters">
+          <select id="pay-dir-sel" class="pay-sel" aria-label="收支筛选">
+            <option value="all">全部方向</option>
+            <option value="expense">仅支出</option>
+            <option value="income">仅收入</option>
+            <option value="refund">仅退款</option>
+            <option value="transfer_self">仅提现/流转</option>
+          </select>
+          <select id="pay-cat-sel" class="pay-sel" aria-label="用途筛选">
+            <option value="all">全部用途</option>
+          </select>
+          <input type="search" id="pay-search" class="pay-search" placeholder="搜索商户、备注、支付方式…" autocomplete="off">
+        </div>
+      </div>
+      <div class="pay-tx-list" id="pay-tx-list"></div>
+    </section>
+  </div>
+
+  <!-- 预算提醒设置弹窗 -->
+  <div class="pay-modal-mask hidden" id="pay-budget-mask" role="dialog" aria-modal="true" aria-labelledby="pay-bm-title">
+    <div class="pay-modal">
+      <div class="pay-modal-head">
+        <h3 id="pay-bm-title">🎯 消费预算与超支监控</h3>
+        <button type="button" class="pay-modal-x" id="pay-bm-close" aria-label="关闭">×</button>
+      </div>
+      <div class="pay-modal-body">
+        <label class="pay-field">
+          <span>每日消费预算（元，填 0 表示不限制）</span>
+          <input type="number" id="pay-b-daily" min="0" step="10" placeholder="例如 150">
+        </label>
+        <label class="pay-field">
+          <span>每月消费预算（元，填 0 表示不限制）</span>
+          <input type="number" id="pay-b-monthly" min="0" step="100" placeholder="例如 3000">
+        </label>
+        <label class="pay-field">
+          <span>达到预警线比例（%）</span>
+          <input type="number" id="pay-b-ratio" min="50" max="100" step="5" value="80">
+        </label>
+        <label class="pay-check-row">
+          <input type="checkbox" id="pay-b-notify" checked>
+          <span>实时监控到消费达到预警线或超支时，发送桌面系统通知（同日同档仅提醒一次）</span>
+        </label>
+      </div>
+      <div class="pay-modal-foot">
+        <button type="button" class="btn btn-sm" id="pay-bm-cancel">取消</button>
+        <button type="button" class="btn btn-sm btn-primary" id="pay-bm-save">保存设置</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- 单笔改分类与商户记忆弹窗 -->
+  <div class="pay-modal-mask hidden" id="pay-cat-mask" role="dialog" aria-modal="true" aria-labelledby="pay-cm-title">
+    <div class="pay-modal">
+      <div class="pay-modal-head">
+        <h3 id="pay-cm-title">调整消费用途分类</h3>
+        <button type="button" class="pay-modal-x" id="pay-cm-close" aria-label="关闭">×</button>
+      </div>
+      <div class="pay-modal-body">
+        <div class="pay-cm-summary" id="pay-cm-summary"></div>
+        <div class="pay-cat-grid" id="pay-cm-grid"></div>
+        <label class="pay-field" style="margin-top:10px">
+          <span>自定义备注（可选）</span>
+          <input type="text" id="pay-cm-note" maxlength="100" placeholder="给这笔消费留个简短说明…">
+        </label>
+        <label class="pay-check-row" id="pay-cm-remember-wrap">
+          <input type="checkbox" id="pay-cm-remember" checked>
+          <span>记住该商户分类（以后同商户消费自动归入此用途）</span>
+        </label>
+      </div>
+      <div class="pay-modal-foot">
+        <button type="button" class="btn btn-sm" id="pay-cm-cancel">取消</button>
+        <button type="button" class="btn btn-sm btn-primary" id="pay-cm-save">确定修改</button>
+      </div>
+    </div>
+  </div>
+</div>

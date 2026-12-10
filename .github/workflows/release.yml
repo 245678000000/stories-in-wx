@@ -163,30 +163,163 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
-      - name: 安装依赖
+      - name: 读取版本号并准备多分辨率应用图标
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $ver = python -c "from siwx import __version__; print(__version__.lstrip('v'))"
+          if ([string]::IsNullOrWhiteSpace($ver)) {
+            throw "无法从 siwx/__init__.py 解析版本号"
+          }
+          "SIWX_VERSION=$ver" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          Write-Host "构建版本: v$ver"
+
+          @'
+          import shutil, struct
+          from pathlib import Path
+
+          png = Path("macos-app/AppIcon_1024.png")
+          pkg_ico = Path("packaging/app.ico")
+          win_ico = Path("win-app/stories-in-wx.ico")
+          generated = False
+          if png.is_file():
+              try:
+                  from PIL import Image
+                  img = Image.open(png).convert("RGBA")
+                  sizes = [(16, 16), (24, 24), (32, 32), (48, 48), (64, 64), (128, 128), (256, 256)]
+                  img.save(win_ico, format="ICO", sizes=sizes)
+                  shutil.copy2(win_ico, pkg_ico)
+                  generated = True
+                  print("已从 AppIcon_1024.png 生成 7 分辨率 stories-in-wx.ico")
+              except Exception as exc:
+                  print(f"跳过 Pillow 图标重建，沿用仓内多分辨率 app.ico: {exc}")
+          if not generated:
+              if not pkg_ico.is_file():
+                  raise SystemExit("缺少 packaging/app.ico")
+              shutil.copy2(pkg_ico, win_ico)
+          raw = win_ico.read_bytes()
+          reserved, kind, count = struct.unpack("<HHH", raw[:6])
+          assert reserved == 0 and kind == 1 and count >= 4, f"无效 ICO 文件: count={count}"
+          print(f"应用图标校验通过: {win_ico} (包含 {count} 个分辨率图层)")
+          '@ | python -
+          if ($LASTEXITCODE -ne 0) { throw "应用图标准备或校验失败" }
+      - name: 缓存 WebView2 NuGet SDK
+        uses: actions/cache@v4
+        with:
+          path: win-app/.cache/webview2
+          key: webview2-sdk-1.0.2903.40-x64
+      - name: 安装 Python 构建依赖
         run: |
           python -m pip install --upgrade pip
           pip install -r requirements.txt -r requirements-build.txt
-      - name: PyInstaller 打包 (exe)
+      - name: 编译 Windows 原生 WebView2 桌面壳 (StoriesInWX.exe)
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          & .\win-app\build_win_app.ps1 `
+            -Configuration Release `
+            -Arch x64 `
+            -Version "$env:SIWX_VERSION" `
+            -IconPath "win-app\stories-in-wx.ico" `
+            -OutDir "dist\StoriesInWX"
+      - name: PyInstaller onedir 打包后端 (siwx-backend)
         run: pyinstaller --clean -y packaging/siwx-win.spec
-      # 冒烟：产物连 --help 都跑不起来时，后面再算 SHA256 / 发 Release 毫无意义。
-      # Windows 已切换为无黑框 GUI 子系统（console=False），这里通过管道捕获 stdout，
-      # 同时验证退出码为 0 且帮助文本正常输出（防止 GUI 子系统静默吞输出）。
-      - name: 产物冒烟（--help）
-        shell: bash
+      # 冒烟：确认后端 onedir 产物可执行且帮助文本正常输出，同时验证原生壳体积轻量
+      - name: 产物冒烟（后端 --help 与原生壳校验）
+        shell: pwsh
         run: |
-          set -euo pipefail
-          out="$(dist/stories-in-wx.exe --help 2>&1)"
-          echo "$out"
-          echo "$out" | grep -q "stories-in-wx"
-      - name: 重命名产物
+          $ErrorActionPreference = "Stop"
+          $shellExe = "dist\StoriesInWX\StoriesInWX.exe"
+          $backendExe = "dist\siwx-backend\siwx-backend.exe"
+          if (-not (Test-Path $shellExe)) { throw "缺少原生桌面壳: $shellExe" }
+          if (-not (Test-Path $backendExe)) { throw "缺少 onedir 后端: $backendExe" }
+          $shellSizeMB = [Math]::Round((Get-Item $shellExe).Length / 1MB, 2)
+          Write-Host "StoriesInWX.exe 大小: ${shellSizeMB} MB"
+          $out = (& $backendExe --help 2>&1 | Out-String)
+          Write-Host $out
+          if ($LASTEXITCODE -ne 0) {
+            throw "siwx-backend.exe --help 退出码非 0: $LASTEXITCODE"
+          }
+          if ($out -notmatch "stories-in-wx") {
+            throw "siwx-backend.exe --help 输出异常，未包含 stories-in-wx"
+          }
+      - name: 合并发行目录并打包便携绿色版 ZIP
+        shell: pwsh
         run: |
-          $tag = "${{ github.ref_name }}"
-          Move-Item dist/stories-in-wx.exe "dist/stories-in-wx-${tag}-windows-x64.exe"
+          $ErrorActionPreference = "Stop"
+          $stageDir = "dist\StoriesInWX"
+          $destBackend = Join-Path $stageDir "siwx-backend"
+          if (Test-Path $destBackend) {
+            Remove-Item -Recurse -Force $destBackend
+          }
+          Copy-Item -Recurse -Force "dist\siwx-backend" $destBackend
+          if (-not (Test-Path (Join-Path $destBackend "siwx-backend.exe"))) {
+            throw "发行目录合并失败：缺少 siwx-backend/siwx-backend.exe"
+          }
+
+          $env:SIWX_ZIP_OUT = "dist\StoriesInWX-v$($env:SIWX_VERSION)-windows-x64-portable.zip"
+          @'
+          import os, zipfile
+          from pathlib import Path
+
+          src = Path("dist/StoriesInWX").resolve()
+          out = Path(os.environ["SIWX_ZIP_OUT"]).resolve()
+          out.unlink(missing_ok=True)
+          with zipfile.ZipFile(out, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=6) as zf:
+              for root, _dirs, files in os.walk(src):
+                  for fn in files:
+                      full = Path(root) / fn
+                      arc = Path("StoriesInWX") / full.relative_to(src)
+                      zf.write(full, arc.as_posix())
+          print(f"便携版打包完成: {out} ({out.stat().st_size / 1048576:.2f} MB)")
+          '@ | python -
+          if ($LASTEXITCODE -ne 0) { throw "便携版 ZIP 打包失败" }
+      - name: 编译 Inno Setup 免 UAC 一键安装包 (setup.exe)
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $iscc = (Get-Command iscc -ErrorAction SilentlyContinue | Select-Object -ExpandProperty Source -First 1)
+          if (-not $iscc) {
+            foreach ($cand in @(
+              "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe",
+              "${env:ProgramFiles}\Inno Setup 6\ISCC.exe"
+            )) {
+              if (Test-Path $cand) { $iscc = $cand; break }
+            }
+          }
+          if (-not $iscc) {
+            Write-Host "未检测到预装 Inno Setup，通过 Chocolatey 安装..."
+            choco install innosetup -y --no-progress
+            $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
+          }
+          if (-not (Test-Path $iscc)) {
+            throw "未找到 Inno Setup 编译器 ISCC.exe"
+          }
+          $repoRoot = (Get-Location).Path
+          $sourceDir = Join-Path $repoRoot "dist\StoriesInWX"
+          $outputDir = Join-Path $repoRoot "dist"
+          $iconFile = Join-Path $repoRoot "win-app\stories-in-wx.ico"
+          & $iscc `
+            "/DAppVersion=$env:SIWX_VERSION" `
+            "/DSourceDir=$sourceDir" `
+            "/DOutputDir=$outputDir" `
+            "/DIconFile=$iconFile" `
+            "packaging\installer.iss"
+          if ($LASTEXITCODE -ne 0) {
+            throw "Inno Setup 打包失败（退出码 $LASTEXITCODE）"
+          }
+          $setupExe = Join-Path $outputDir "StoriesInWX-v$($env:SIWX_VERSION)-windows-x64-setup.exe"
+          if (-not (Test-Path $setupExe)) {
+            throw "未生成预期安装包: $setupExe"
+          }
+          $setupMB = [Math]::Round((Get-Item $setupExe).Length / 1MB, 2)
+          Write-Host "一键安装包构建完成: $setupExe (${setupMB} MB)"
       - uses: actions/upload-artifact@v4
         with:
           name: stories-in-wx-windows
-          path: dist/*.exe
+          path: |
+            dist/StoriesInWX-v*-windows-x64-setup.exe
+            dist/StoriesInWX-v*-windows-x64-portable.zip
 
   build-macos:
     needs: [test, version-guard]
@@ -246,6 +379,7 @@ jobs:
         run: |
           mkdir -p release
           cp artifacts/stories-in-wx-windows/*.exe release/
+          cp artifacts/stories-in-wx-windows/*.zip release/
           cp artifacts/stories-in-wx-macos/*.dmg release/
           ls -la release/
       - name: 计算 SHA-256
@@ -270,6 +404,7 @@ jobs:
           name: ${{ github.ref_name }}
           files: |
             release/*.exe
+            release/*.zip
             release/*.dmg
             release/SHA256SUMS.txt
           body_path: release/RELEASE_NOTES.md

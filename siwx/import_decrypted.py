@@ -9,10 +9,11 @@
   - 递归扫描目录并校验前 16 字节 SQLite 3 魔数（精准区分明文库与未解密加密库）；
   - 通过只读读取 sqlite_master 表名特征，自动归类到标准 output/<account>/{message,contact,session,sns,favorite,hardlink,media,head_image,emoticon} 结构；
   - 仅执行只读复制，绝不改动或删除用户的源目录；
-  - 提供跨平台原生系统文件夹选择对话框（macOS 用 osascript，Windows/Linux 用 tkinter），告别手敲路径。
+  - 提供跨平台原生系统文件夹选择对话框（macOS 用 osascript，Windows 用纯 ctypes 原生 Win32 对话框，Linux 回退 zenity/kdialog），告别手敲路径。
 """
 from __future__ import annotations
 
+import ctypes
 import json
 import os
 import re
@@ -20,6 +21,7 @@ import shutil
 import sqlite3
 import subprocess
 import sys
+import threading
 import time
 from pathlib import Path
 from typing import Any
@@ -46,7 +48,8 @@ def _is_plain_sqlite(path: Path) -> bool:
 def _read_sqlite_tables(path: Path) -> set[str]:
     """只读读取 SQLite 数据库内的顶层表名集合（用于精准自动归类）。"""
     try:
-        conn = sqlite3.connect(f"file:{path}?mode=ro", uri=True, timeout=2.0)
+        uri = path.resolve().as_uri() + "?mode=ro"
+        conn = sqlite3.connect(uri, uri=True, timeout=2.0)
         try:
             rows = conn.execute(
                 "SELECT name FROM sqlite_master WHERE type='table' LIMIT 400"
@@ -340,6 +343,140 @@ def import_decrypted_dir(
     }
 
 
+class _BROWSEINFOW(ctypes.Structure):
+    """Win32 BROWSEINFOW 结构体（64 位安全指针布局）。"""
+
+    _fields_ = [
+        ("hwndOwner", ctypes.c_void_p),
+        ("pidlRoot", ctypes.c_void_p),
+        ("pszDisplayName", ctypes.POINTER(ctypes.c_wchar)),
+        ("lpszTitle", ctypes.c_wchar_p),
+        ("ulFlags", ctypes.c_uint32),
+        ("lpfn", ctypes.c_void_p),
+        ("lParam", ctypes.c_ssize_t),
+        ("iImage", ctypes.c_int),
+    ]
+
+
+_COINIT_APARTMENTTHREADED = 0x2
+_BIF_RETURNONLYFSDIRS = 0x00000001
+_BIF_EDITBOX = 0x00000010
+_BIF_NEWDIALOGSTYLE = 0x00000040
+
+
+def _pick_folder_windows(prompt: str, timeout: float = 120.0) -> dict[str, Any]:
+    """通过纯 ctypes 在独立 STA 线程调用 Win32 原生 SHBrowseForFolderW 选择文件夹。"""
+    result: dict[str, Any] = {}
+
+    def _sta_worker() -> None:
+        ole32 = ctypes.WinDLL("ole32")
+        shell32 = ctypes.WinDLL("shell32")
+
+        ole32.CoInitializeEx.argtypes = [ctypes.c_void_p, ctypes.c_uint32]
+        ole32.CoInitializeEx.restype = ctypes.c_long
+        ole32.CoUninitialize.argtypes = []
+        ole32.CoUninitialize.restype = None
+        ole32.CoTaskMemFree.argtypes = [ctypes.c_void_p]
+        ole32.CoTaskMemFree.restype = None
+
+        shell32.SHBrowseForFolderW.argtypes = [ctypes.POINTER(_BROWSEINFOW)]
+        shell32.SHBrowseForFolderW.restype = ctypes.c_void_p
+        shell32.SHGetPathFromIDListW.argtypes = [ctypes.c_void_p, ctypes.c_wchar_p]
+        shell32.SHGetPathFromIDListW.restype = ctypes.c_int
+
+        hr = ole32.CoInitializeEx(None, _COINIT_APARTMENTTHREADED)
+        com_inited = hr in (0, 1)  # S_OK / S_FALSE
+        pidl = None
+        try:
+            display_buf = ctypes.create_unicode_buffer(260)
+            bi = _BROWSEINFOW()
+            bi.hwndOwner = None
+            bi.pidlRoot = None
+            bi.pszDisplayName = display_buf
+            bi.lpszTitle = prompt or "请选择文件夹"
+            bi.ulFlags = _BIF_RETURNONLYFSDIRS | _BIF_NEWDIALOGSTYLE | _BIF_EDITBOX
+            bi.lpfn = None
+            bi.lParam = 0
+            bi.iImage = 0
+
+            pidl = shell32.SHBrowseForFolderW(ctypes.byref(bi))
+            if not pidl:
+                result.update({"ok": False, "cancelled": True, "error": "已取消选择"})
+                return
+
+            path_buf = ctypes.create_unicode_buffer(32768)
+            ok = shell32.SHGetPathFromIDListW(pidl, path_buf)
+            selected = path_buf.value.strip() if ok else ""
+            if selected:
+                result.update({"ok": True, "path": selected})
+            else:
+                result.update({"ok": False, "cancelled": True, "error": "已取消选择"})
+        except Exception as e:
+            result.update({"ok": False, "error": f"打开系统文件夹选择框失败：{e}"})
+        finally:
+            if pidl:
+                try:
+                    ole32.CoTaskMemFree(pidl)
+                except Exception:
+                    pass
+            if com_inited:
+                try:
+                    ole32.CoUninitialize()
+                except Exception:
+                    pass
+
+    t = threading.Thread(target=_sta_worker, name="siwx-win-folder-picker", daemon=True)
+    t.start()
+    t.join(timeout=timeout)
+    if t.is_alive():
+        return {"ok": False, "error": "等待系统文件夹选择超时，请重试或直接粘贴路径。"}
+    if not result:
+        return {"ok": False, "error": "打开系统文件夹选择框失败，请直接粘贴文件夹路径。"}
+    return result
+
+
+def _pick_folder_linux(prompt: str) -> dict[str, Any]:
+    """Linux 桌面环境优先使用 zenity / kdialog 原生目录选择器。"""
+    title = prompt or "请选择文件夹"
+    if shutil.which("zenity"):
+        try:
+            r = subprocess.run(
+                ["zenity", "--file-selection", "--directory", f"--title={title}"],
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                timeout=120,
+            )
+            if r.returncode == 0 and r.stdout.strip():
+                return {"ok": True, "path": r.stdout.strip().rstrip("/")}
+            if r.returncode == 1:
+                return {"ok": False, "cancelled": True, "error": "已取消选择"}
+        except Exception:
+            pass
+    if shutil.which("kdialog"):
+        try:
+            r = subprocess.run(
+                ["kdialog", "--getexistingdirectory", str(Path.home()), "--title", title],
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                timeout=120,
+            )
+            if r.returncode == 0 and r.stdout.strip():
+                return {"ok": True, "path": r.stdout.strip().rstrip("/")}
+            if r.returncode == 1:
+                return {"ok": False, "cancelled": True, "error": "已取消选择"}
+        except Exception:
+            pass
+    return {
+        "ok": False,
+        "unsupported": True,
+        "error": "当前环境不支持系统目录弹窗，请直接粘贴文件夹路径。",
+    }
+
+
 def pick_folder_dialog(prompt: str = "请选择微信数据库所在文件夹") -> dict[str, Any]:
     """调用操作系统原生文件夹选择对话框，返回所选目录绝对路径。"""
     if sys.platform == "darwin":
@@ -350,6 +487,8 @@ def pick_folder_dialog(prompt: str = "请选择微信数据库所在文件夹") 
                 ["osascript", "-e", script],
                 capture_output=True,
                 text=True,
+                encoding="utf-8",
+                errors="replace",
                 timeout=120,
             )
             if r.returncode == 0 and r.stdout.strip():
@@ -360,25 +499,7 @@ def pick_folder_dialog(prompt: str = "请选择微信数据库所在文件夹") 
         except Exception as e:
             return {"ok": False, "error": f"调用系统文件夹选择器失败：{e}"}
 
-    # Windows / Linux 优先尝试标准库 tkinter 原生选择框
-    try:
-        import tkinter as tk
-        from tkinter import filedialog
+    if sys.platform == "win32":
+        return _pick_folder_windows(prompt)
 
-        root = tk.Tk()
-        root.withdraw()
-        try:
-            root.attributes("-topmost", True)
-        except Exception:
-            pass
-        selected = filedialog.askdirectory(title=prompt or "请选择文件夹")
-        root.destroy()
-        if selected:
-            return {"ok": True, "path": selected}
-        return {"ok": False, "cancelled": True, "error": "已取消选择"}
-    except Exception:
-        return {
-            "ok": False,
-            "unsupported": True,
-            "error": "当前环境不支持系统目录弹窗，请直接粘贴文件夹路径。",
-        }
+    return _pick_folder_linux(prompt)

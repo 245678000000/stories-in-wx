@@ -1,12 +1,14 @@
 {
-  "version": "5.12.1",
-  "date": "2026-12-09 02:20:22",
-  "notes": "v5.12.1: 通讯录自动区分「我删对方」与「对方删我/拉黑」+ 新增「被删/拒收」分类（一键定位当年原消息与恢复状态判别）+ 实时捕获近期被删拒收 + macOS DMG 换装翠绿气泡星星应用图标",
+  "version": "5.13.0",
+  "date": "2026-12-10 00:13:30",
+  "notes": "v5.13.0: 八幕年度报告「相逢与告别」+ 消费账本实时监控 + 微信机器人 Agent Hub + 合并转发 Rec 目录视频/封面播放 + Windows 原生 WebView2 桌面壳、onedir 瘦身、免 UAC 一键安装包与全量稳定美观升级",
   "assets": {
-    "windows": "https://github.com/245678000000/stories-in-wx/releases/download/v5.12.1/stories-in-wx-v5.12.1-windows-x64.exe",
-    "macos_dmg": "https://github.com/245678000000/stories-in-wx/releases/download/v5.12.1/stories-in-wx-v5.12.1-macos.dmg"
+    "windows": "https://github.com/245678000000/stories-in-wx/releases/download/v5.13.0/StoriesInWX-v5.13.0-windows-x64-setup.exe",
+    "windows_setup": "https://github.com/245678000000/stories-in-wx/releases/download/v5.13.0/StoriesInWX-v5.13.0-windows-x64-setup.exe",
+    "windows_portable": "https://github.com/245678000000/stories-in-wx/releases/download/v5.13.0/StoriesInWX-v5.13.0-windows-x64-portable.zip",
+    "macos_dmg": "https://github.com/245678000000/stories-in-wx/releases/download/v5.13.0/stories-in-wx-v5.13.0-macos.dmg"
   },
-  "sha256": "https://github.com/245678000000/stories-in-wx/releases/download/v5.12.1/SHA256SUMS.txt",
+  "sha256": "https://github.com/245678000000/stories-in-wx/releases/download/v5.13.0/SHA256SUMS.txt",
   "update_scripts": {
     "windows": "https://raw.gh.1s.fan/245678000000/stories-in-wx/main/scripts/update_win.bat",
     "macos": "https://raw.gh.1s.fan/245678000000/stories-in-wx/main/scripts/update_mac.sh"

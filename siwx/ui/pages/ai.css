@@ -7,8 +7,13 @@
   min-height: 560px;
   gap: 12px;
 }
-html.mac-app .ai-shell {
-  height: calc(100vh - 52px);
+html.mac-app .ai-shell,
+html.desktop-app .ai-shell,
+html.win-app .ai-shell {
+  height: calc(100vh - 50px);
+}
+@media (max-height: 700px) {
+  .ai-shell { min-height: 460px; }
 }
 
 /* ── 顶部引擎与上下文栏 ─────────────────────────────────────── */
@@ -141,8 +146,17 @@ html.mac-app .ai-shell {
   font-size: 12px;
   outline: none;
 }
-@media (max-width: 1220px) {
+/* 1220~1320px 中屏收紧顶栏控件与间距，避免折成两行吃掉近 100px 垂直空间 */
+@media (max-width: 1320px) {
+  .ai-topbar { gap: 8px; padding: 8px 12px; }
   .ai-brand-pill { display: none; }
+  .ai-top-left { flex: 1 1 170px; gap: 6px; }
+  .ai-ctx-name { max-width: 136px; }
+  .ai-rel-tag { max-width: 112px; }
+  .ai-select-engine { max-width: 132px; }
+  .ai-select-model { max-width: 126px; }
+  .ai-model-input { width: 90px; }
+  .ai-btn-config { padding: 0 10px; }
 }
 @media (max-width: 1080px) {
   .ai-ctx-stat { display: none; }
@@ -1632,6 +1646,13 @@ html.mac-app .ai-shell {
     grid-template-columns: 1fr;
   }
 }
+@media (max-width: 900px) {
+  /* 侧栏转为顶部横向条后扣除顶栏高度，防止底部输入框被顶出视口 */
+  .ai-shell {
+    height: calc(100vh - 152px);
+    min-height: 440px;
+  }
+}
 
 /* ── 微信官方小黄脸内联渲染与快捷表情面板 ─────────────────────────── */
 .ai-shell .wx-face {
@@ -1683,8 +1704,8 @@ html.mac-app .ai-shell {
   position: absolute;
   left: 0;
   bottom: calc(100% + 10px);
-  width: 344px;
-  max-width: calc(100vw - 48px);
+  width: 368px;
+  max-width: calc(100vw - 36px);
   background: var(--card);
   border: 1px solid var(--line);
   border-radius: 14px;
@@ -1708,9 +1729,11 @@ html.mac-app .ai-shell {
   gap: 4px;
   max-height: 224px;
   overflow-y: auto;
+  scrollbar-gutter: stable;
+  padding-right: 4px;
 }
 .ai-face-cell {
-  width: 36px;
+  width: 100%;
   height: 36px;
   border: 0;
   border-radius: 8px;

@@ -26,7 +26,7 @@ from siwx import sns as _sns
 from siwx import stats as _stats
 
 _SNS_ANNUAL_VERSION = 1
-_ANNUAL_REPORT_VERSION = 1
+_ANNUAL_REPORT_VERSION = 3
 _SNS_LOCK = threading.Lock()
 _SNS_MEM_CACHE: dict = {}
 _ANNUAL_LOCK = threading.Lock()
@@ -573,7 +573,7 @@ def _build_persona(chat: dict, sns_year: dict | None) -> dict:
 
 
 def build_annual_report(account: str, year: int, force: bool = False, log_fn=None) -> dict:
-    """构建指定账号在指定年份的完整年度报告（聊天 + 朋友圈 + 七幕深度分析）。
+    """构建指定账号在指定年份的完整年度报告（聊天 + 朋友圈 + 八幕深度分析）。
 
     持久化成品缓存策略：
     生成完成后会原子落盘至 `<account>/.siwx_annual_report_<year>.json`。
@@ -842,7 +842,14 @@ def build_annual_report(account: str, year: int, force: bool = False, log_fn=Non
         from siwx import annual_wrapped
         wrapped = annual_wrapped.get_wrapped_data(account, year, force=force)
     except Exception as e:
-        log.warn("stats", f"[annual] 七幕深度分析计算失败，降级基础年报: {e}")
+        log.warn("stats", f"[annual] 八幕深度分析计算失败，降级基础年报: {e}")
+
+    pay_section: dict = {"available": False, "year": year}
+    try:
+        from siwx import pay_ledger
+        pay_section = pay_ledger.get_annual_pay_summary(account, year, acc_dir=_stats._acc_dir(account))
+    except Exception as e:
+        log.detailed("stats", f"[annual] 年度消费摘要跳过: {e}")
 
     report = {
         "account": account,
@@ -852,6 +859,7 @@ def build_annual_report(account: str, year: int, force: bool = False, log_fn=Non
         "persona": persona,
         "chat": chat_section,
         "sns": sns_section,
+        "pay": pay_section,
         "wrapped": wrapped,
     }
     rf = _annual_report_cache_file(account, year)

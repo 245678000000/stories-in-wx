@@ -6,19 +6,27 @@
 
 [![License](https://img.shields.io/badge/license-AGPL--3.0-blue.svg)](./LICENSE)
 [![Python](https://img.shields.io/badge/python-3.10%2B-3776AB.svg)](https://www.python.org/)
-[![Version](https://img.shields.io/badge/version-5.12.1-success.svg)](./version.json)
+[![Version](https://img.shields.io/badge/version-5.13.0-success.svg)](./version.json)
 [![Platform](https://img.shields.io/badge/platform-Windows%20%7C%20macOS%20%7C%20Linux-lightgrey.svg)](#平台支持)
 [![Docs](https://img.shields.io/badge/docs-siwx--docs.vercel.app-175fe0.svg)](https://siwx-docs.vercel.app)
 
-[增强亮点](#增强版亮点-v5121) · [快速开始](#快速开始) · [在线文档](https://siwx-docs.vercel.app) · [核心功能](#核心功能) · [朋友圈](#朋友圈) · [MCP 接入](#让-ai-读取你的聊天记录mcp) · [免责声明](#免责声明--法律声明)
+[增强亮点](#增强版亮点-v5130) · [快速开始](#快速开始) · [在线文档](https://siwx-docs.vercel.app) · [核心功能](#核心功能) · [朋友圈](#朋友圈) · [MCP 接入](#让-ai-读取你的聊天记录mcp) · [免责声明](#免责声明--法律声明)
 
 </div>
 
 > **上游致谢与开源协议说明**：本仓库基于优秀开源项目 **[ImUpXuu/SIWX](https://github.com/ImUpXuu/SIWX)** 二次开发，沿用 **[AGPL-3.0](./LICENSE)** 开源协议，保留全部原作者版权与免责声明。
 
-## 增强版亮点（v5.12.1）
+## 增强版亮点（v5.13.0）
 
 在上游完整能力的基础上，本版本新增以下本地原生体验与深度功能（全部 100% 本地只读，不上传任何隐私数据）：
+
+- **🖥️ Windows 原生 WebView2 桌面壳 & 免 UAC 一键安装包** — 全新 C++17 原生 WebView2 桌面壳（`StoriesInWX.exe`）搭配 PyInstaller `onedir` 瘦身后端，支持单实例唤醒、PerMonitorV2 高 DPI 适配、窗口位置记忆、DWM 沉浸式深浅色标题栏与 Job Object 自动进程守护，彻底告别 `%TEMP%\_MEI*` 重复解压卡顿；同步提供 Inno Setup 免管理员权限一键安装包（`setup.exe`）与绿色便携版（`portable.zip`），全面加固 Windows 稳定与视觉体验。
+
+- **🤖 微信机器人（Agent Hub 三模式工作台）** — 「Agent 接入」全面升级为 **微信机器人 / Reader Skill / MCP 服务器** 三模式工作台，支持扫码直连微信机器人，在手机微信里直接对话查询聊天记录、消费账单与一键生成群聊日报长图。
+
+- **💳 消费账本 & 微信支付实时监控** — 新增独立「消费账本」一级页面，自动解析本地微信支付账单与交易明细，提供收支概览、月度趋势、商户与分类多维分析，并联动后台实时同步监测最新消费变动。
+
+- **🎬 八幕年度报告新增「相逢与告别」** — 沉浸式年度报告升级至八幕，全新加入「相逢与告别」篇章梳理年度新友、重逢故人与渐行渐远的联系，完整支持 2x 高清图片集 (ZIP) 与离线 HTML 导出；同步修复合并转发消息（ChatRecord）`Rec` 目录视频与封面的解密与原生播放。
 
 - **⚠️ 通讯录自动区分「我删对方」vs「对方删我 / 拉黑」& 实时监测** — 在「通讯录」新增「被删 / 拒收」专属分类，跨全部私聊分片精准取证微信原生系统提示（`开启了朋友验证` / `被对方拒收`），自动核查后续是否已恢复聊天（避免误判已重加好友），支持一键直达当年触发提示的原消息现场；「曾经的好友」卡片自动标明删除方向，并联动 `live_sync` 实时捕获今后新触发的被删/拒收事件写入变动时间轴；同时为 macOS 发行版 DMG 换装专属翠绿气泡星星应用图标。
 

@@ -3,9 +3,58 @@
 只申请 PROCESS_VM_READ | PROCESS_QUERY_INFORMATION —— 无写入、无注入。
 """
 import ctypes
-from ctypes import wintypes
 
-kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+try:
+    from ctypes import wintypes as _wintypes
+    _HANDLE = _wintypes.HANDLE
+    _DWORD = _wintypes.DWORD
+    _BOOL = _wintypes.BOOL
+except Exception:
+    # 非 Windows 平台导入兼容（便于跨平台静态检查与单元测试）
+    _wintypes = None
+    _HANDLE = ctypes.c_void_p
+    _DWORD = ctypes.c_uint32
+    _BOOL = ctypes.c_int
+
+
+def _configure_kernel32(k32):
+    """为 64 位 Windows 显式声明全部 Win32 内存读取 API 的参数与返回类型。
+
+    若缺省声明，ctypes 默认按 32 位 c_int 解析 HANDLE 与指针，在 64 位进程中
+    会截断高位句柄/地址导致 ReadProcessMemory / VirtualQueryEx 静默失败。
+    """
+    if k32 is None:
+        return None
+    k32.OpenProcess.argtypes = [_DWORD, _BOOL, _DWORD]
+    k32.OpenProcess.restype = _HANDLE
+
+    k32.ReadProcessMemory.argtypes = [
+        _HANDLE,
+        ctypes.c_void_p,
+        ctypes.c_void_p,
+        ctypes.c_size_t,
+        ctypes.POINTER(ctypes.c_size_t),
+    ]
+    k32.ReadProcessMemory.restype = _BOOL
+
+    k32.VirtualQueryEx.argtypes = [
+        _HANDLE,
+        ctypes.c_void_p,
+        ctypes.c_void_p,
+        ctypes.c_size_t,
+    ]
+    k32.VirtualQueryEx.restype = ctypes.c_size_t
+
+    k32.CloseHandle.argtypes = [_HANDLE]
+    k32.CloseHandle.restype = _BOOL
+    return k32
+
+
+kernel32 = (
+    _configure_kernel32(ctypes.WinDLL("kernel32", use_last_error=True))
+    if hasattr(ctypes, "WinDLL")
+    else None
+)
 
 MEM_COMMIT = 0x1000
 READABLE_PROTECT = {0x02, 0x04, 0x08, 0x10, 0x20, 0x40, 0x80}
@@ -30,15 +79,17 @@ _stats = {
 class MBI(ctypes.Structure):
     _fields_ = [
         ("BaseAddress", ctypes.c_uint64), ("AllocationBase", ctypes.c_uint64),
-        ("AllocationProtect", wintypes.DWORD), ("_pad1", wintypes.DWORD),
-        ("RegionSize", ctypes.c_uint64), ("State", wintypes.DWORD),
-        ("Protect", wintypes.DWORD), ("Type", wintypes.DWORD),
-        ("_pad2", wintypes.DWORD),
+        ("AllocationProtect", _DWORD), ("_pad1", _DWORD),
+        ("RegionSize", ctypes.c_uint64), ("State", _DWORD),
+        ("Protect", _DWORD), ("Type", _DWORD),
+        ("_pad2", _DWORD),
     ]
 
 
 def open_process(pid: int):
     """返回只读句柄；失败（权限不足等）返回 None，错误码见 _stats["open_last_err"]。"""
+    if kernel32 is None:
+        return None
     h = kernel32.OpenProcess(PROCESS_VM_READ | PROCESS_QUERY_INFORMATION, False, pid)
     if not h:
         _stats["open_fail"] += 1
@@ -48,14 +99,16 @@ def open_process(pid: int):
 
 
 def close_handle(h) -> None:
-    if h:
+    if h and kernel32 is not None:
         kernel32.CloseHandle(h)
 
 
 def read_mem(h, addr: int, size: int):
+    if kernel32 is None:
+        return None
     buf = ctypes.create_string_buffer(size)
     n = ctypes.c_size_t(0)
-    if kernel32.ReadProcessMemory(h, ctypes.c_uint64(addr), buf, size, ctypes.byref(n)):
+    if kernel32.ReadProcessMemory(h, ctypes.c_void_p(addr), buf, size, ctypes.byref(n)):
         return buf.raw[: n.value]
     # 热路径：只计数 + 记最近错误码，由策略层结束汇总（审计 §7.5）
     _stats["rpm_fail"] += 1
@@ -72,11 +125,13 @@ def read_u64(h, addr: int):
 
 def enum_regions(h):
     """枚举已提交可读区域 → [(base, size)]。"""
+    if kernel32 is None:
+        return []
     regs = []
     addr = 0
     mbi = MBI()
     while addr < MAX_USER_ADDRESS:
-        if kernel32.VirtualQueryEx(h, ctypes.c_uint64(addr), ctypes.byref(mbi),
+        if kernel32.VirtualQueryEx(h, ctypes.c_void_p(addr), ctypes.byref(mbi),
                                    ctypes.sizeof(mbi)) == 0:
             # 枚举提前终止（句柄失效等），与正常走完区分（审计 §3.6:63-65）
             _stats["enum_breaks"] += 1

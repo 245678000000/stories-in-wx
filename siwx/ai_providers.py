@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import json
 import os
+import platform
 import re
 import shutil
 import sqlite3
@@ -99,17 +100,59 @@ _CLI_SPECS = (
 _CLI_CACHE: dict[str, Any] = {"ts": 0.0, "items": None}
 
 
+def _no_window_kwargs() -> dict[str, Any]:
+    if platform.system() == "Windows":
+        return {"creationflags": getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000)}
+    return {}
+
+
+def _extra_bin_dirs(env: dict[str, str]) -> list[str]:
+    """按平台返回应补充到子进程 PATH 的常见用户级 CLI 安装目录。"""
+    dirs: list[str] = []
+    if sys.platform == "win32" or os.name == "nt":
+        appdata = (env.get("APPDATA") or "").strip()
+        localappdata = (env.get("LOCALAPPDATA") or "").strip()
+        userprofile = (env.get("USERPROFILE") or str(Path.home())).strip()
+        prog_files = (env.get("PROGRAMFILES") or env.get("ProgramFiles") or "").strip()
+        if appdata:
+            dirs.append(os.path.join(appdata, "npm"))
+        if localappdata:
+            dirs.extend([
+                os.path.join(localappdata, "Programs", "Ollama"),
+                os.path.join(localappdata, "Programs", "claude-code"),
+                os.path.join(localappdata, "Microsoft", "WinGet", "Links"),
+            ])
+        if userprofile:
+            dirs.extend([
+                os.path.join(userprofile, ".local", "bin"),
+                os.path.join(userprofile, ".npm-global"),
+                os.path.join(userprofile, ".npm-global", "bin"),
+                os.path.join(userprofile, ".opencode", "bin"),
+                os.path.join(userprofile, ".bun", "bin"),
+                os.path.join(userprofile, ".cargo", "bin"),
+                os.path.join(userprofile, "scoop", "shims"),
+            ])
+        if prog_files:
+            dirs.append(os.path.join(prog_files, "nodejs"))
+    else:
+        for raw in _EXTRA_BIN_DIRS:
+            dirs.append(os.path.expanduser(raw))
+    return dirs
+
+
 def build_cli_env() -> dict[str, str]:
     """构造补全常见安装目录后的子进程环境变量。"""
     env = dict(os.environ)
     existing = [p for p in env.get("PATH", "").split(os.pathsep) if p]
-    seen = set(existing)
+    seen = {p.lower() if (sys.platform == "win32" or os.name == "nt") else p for p in existing}
     extra = []
-    for raw in _EXTRA_BIN_DIRS:
-        p = os.path.expanduser(raw)
-        if p not in seen and os.path.isdir(p):
+    for p in _extra_bin_dirs(env):
+        if not p:
+            continue
+        key = p.lower() if (sys.platform == "win32" or os.name == "nt") else p
+        if key not in seen and os.path.isdir(p):
             extra.append(p)
-            seen.add(p)
+            seen.add(key)
     env["PATH"] = os.pathsep.join(extra + existing)
     return env
 
@@ -189,8 +232,11 @@ def _probe_cli_version(path: str, args: list[str], cli_type: str) -> str:
             [path, *args],
             capture_output=True,
             text=True,
+            encoding="utf-8",
+            errors="replace",
             timeout=2.5,
             env=build_cli_env(),
+            **_no_window_kwargs(),
         )
         out = (proc.stdout or proc.stderr or "").strip()
         if not out:
@@ -265,6 +311,12 @@ def detect_local_clis(force: bool = False) -> list[dict[str, Any]]:
 def _modelbar_dir() -> Path:
     if sys.platform == "darwin":
         return Path.home() / "Library" / "Application Support" / "ModelBar"
+    if sys.platform == "win32":
+        appdata = (os.environ.get("APPDATA") or "").strip()
+        if appdata:
+            cand = Path(appdata) / "ModelBar"
+            if cand.is_dir():
+                return cand
     return Path.home() / ".config" / "ModelBar"
 
 
@@ -534,7 +586,7 @@ def _parse_cc_switch_entries(include_secrets: bool = False) -> tuple[Path, list[
         return db_path, []
     entries: list[dict[str, Any]] = []
     try:
-        conn = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True, timeout=2.0)
+        conn = sqlite3.connect(db_path.resolve().as_uri() + "?mode=ro", uri=True, timeout=2.0)
         try:
             rows = conn.execute(
                 "SELECT id, app_type, name, is_current, settings_config "

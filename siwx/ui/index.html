@@ -7,7 +7,7 @@
 <meta name="theme-color" content="#f6f6f4">
 <title>stories-in-wx</title>
 <link rel="icon" href="data:image/svg+xml,%3Csvg%20xmlns='http://www.w3.org/2000/svg'%20viewBox='0%200%2064%2064'%3E%3Crect%20width='64'%20height='64'%20rx='14'%20fill='%2307c160'/%3E%3Ctext%20x='32'%20y='44'%20font-size='36'%20text-anchor='middle'%20fill='%23ffffff'%3E%E2%9C%A6%3C/text%3E%3C/svg%3E">
-<link rel="stylesheet" href="/app.css?v=2026120903">
+<link rel="stylesheet" href="/app.css?v=2026121001">
 </head>
 <body>
 <div class="shell">
@@ -34,19 +34,20 @@
     <!-- 内置页面用统一的 SVG 线条图标（currentColor，随选中态自动变色）；
          插件菜单项仍由 app.js 注入 emoji 图标 -->
     <nav class="menu" id="menu">
-      <a href="#/chat" data-page="chat" title="聊天查看"><span class="ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M20 4H4a1 1 0 0 0-1 1v10a1 1 0 0 0 1 1h4v4l5-4h7a1 1 0 0 0 1-1V5a1 1 0 0 0-1-1z"/></svg></span><span>聊天查看</span></a>
-      <a href="#/contacts" data-page="contacts" title="通讯录与找回曾经的好友"><span class="ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><circle cx="9" cy="8" r="3.5"/><path d="M3 20a6 6 0 0 1 12 0"/><circle cx="17" cy="9" r="2.6"/><path d="M16.5 14.3A4.8 4.8 0 0 1 21 19"/></svg></span><span>通讯录</span></a>
-      <a href="#/sns" data-page="sns" title="朋友圈"><span class="ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M3 12h18"/><path d="M12 3c3 2.8 3 15.2 0 18M12 3c-3 2.8-3 15.2 0 18"/></svg></span><span>朋友圈</span></a>
-      <a href="#/fav" data-page="fav" title="微信收藏"><span class="ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><polygon points="12 3 14.9 8.9 21.4 9.8 16.7 14.4 17.8 20.9 12 17.8 6.2 20.9 7.3 14.4 2.6 9.8 9.1 8.9 12 3"/></svg></span><span>收藏</span></a>
-      <a href="#/stats" data-page="stats" title="统计与年报"><span class="ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M3 21h18"/><path d="M7 21v-8M12 21V5M17 21V10"/></svg></span><span>统计与年报</span></a>
-      <a href="#/ai" data-page="ai" title="AI 助手"><span class="ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3l1.9 5.3L19 10.2l-5.1 1.9L12 17.5l-1.9-5.4L5 10.2l5.1-1.9L12 3z"/><path d="M19 16l.8 2.2L22 19l-2.2.8L19 22l-.8-2.2L16 19l2.2-.8L19 16z"/></svg></span><span>AI 助手</span></a>
-      <a href="#/daily" data-page="daily" title="群聊日报"><span class="ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M4 5.5A1.5 1.5 0 0 1 5.5 4h10A1.5 1.5 0 0 1 17 5.5V19a2 2 0 0 0 2 2H6a2 2 0 0 1-2-2V5.5z"/><path d="M17 8h2.5A1.5 1.5 0 0 1 21 9.5V19a2 2 0 0 1-2 2"/><path d="M7.5 8h6M7.5 12h6M7.5 16h4"/></svg></span><span>群聊日报</span></a>
-      <a href="#/export" data-page="export" title="导出"><span class="ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M21 8l-9-5-9 5v8l9 5 9-5z"/><path d="M3 8l9 5 9-5M12 13v8"/></svg></span><span>导出</span></a>
-      <a href="#/backup" data-page="backup" title="加密备份"><span class="ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="10" width="16" height="10" rx="2"/><path d="M8 10V7a4 4 0 0 1 8 0v3"/><path d="M12 14v3"/></svg></span><span>加密备份</span></a>
-      <a href="#/cloud" data-page="cloud" title="云端同步"><span class="ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M17.5 19H7a4.5 4.5 0 0 1-.5-8.97A6 6 0 0 1 18.2 9.2 4 4 0 0 1 17.5 19z"/></svg></span><span>云端同步</span></a>
-      <a href="#/mcp" data-page="mcp" title="Agent 接入（Reader Skill 与 MCP）"><span class="ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M10.5 13.5a4.6 4.6 0 0 0 6.5 0l2.3-2.3a4.6 4.6 0 1 0-6.5-6.5l-1.2 1.2"/><path d="M13.5 10.5a4.6 4.6 0 0 0-6.5 0l-2.3 2.3a4.6 4.6 0 1 0 6.5 6.5l1.2-1.2"/></svg></span><span>Agent 接入</span></a>
-      <a href="#/logs" data-page="logs" title="日志"><span class="ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M8.5 6H21M8.5 12H21M8.5 18H21"/><path d="M3.5 6h.01M3.5 12h.01M3.5 18h.01"/></svg></span><span>日志</span></a>
-      <a href="#/settings" data-page="settings" title="设置"><span class="ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M21 6h-6M9 6H3M21 12h-9M6 12H3M21 18h-3M12 18H3"/><circle cx="12" cy="6" r="2"/><circle cx="15" cy="12" r="2"/><circle cx="15" cy="18" r="2"/></svg></span><span>设置</span><span id="nav-settings-dot" class="nav-upd-dot" hidden aria-label="有可用更新"></span></a>
+      <a href="#/chat" data-page="chat" title="聊天查看"><span class="ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M20 4H4a1 1 0 0 0-1 1v10a1 1 0 0 0 1 1h4v4l5-4h7a1 1 0 0 0 1-1V5a1 1 0 0 0-1-1z"/></svg></span><span class="nav-label">聊天查看</span></a>
+      <a href="#/contacts" data-page="contacts" title="通讯录与找回曾经的好友"><span class="ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><circle cx="9" cy="8" r="3.5"/><path d="M3 20a6 6 0 0 1 12 0"/><circle cx="17" cy="9" r="2.6"/><path d="M16.5 14.3A4.8 4.8 0 0 1 21 19"/></svg></span><span class="nav-label">通讯录</span></a>
+      <a href="#/sns" data-page="sns" title="朋友圈"><span class="ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M3 12h18"/><path d="M12 3c3 2.8 3 15.2 0 18M12 3c-3 2.8-3 15.2 0 18"/></svg></span><span class="nav-label">朋友圈</span></a>
+      <a href="#/fav" data-page="fav" title="微信收藏"><span class="ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><polygon points="12 3 14.9 8.9 21.4 9.8 16.7 14.4 17.8 20.9 12 17.8 6.2 20.9 7.3 14.4 2.6 9.8 9.1 8.9 12 3"/></svg></span><span class="nav-label">收藏</span></a>
+      <a href="#/stats" data-page="stats" title="统计与年报"><span class="ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M3 21h18"/><path d="M7 21v-8M12 21V5M17 21V10"/></svg></span><span class="nav-label">统计与年报</span></a>
+      <a href="#/pay" data-page="pay" title="消费账本与微信支付实时监控"><span class="ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><rect x="2.5" y="5.5" width="19" height="13" rx="2.5"/><path d="M2.5 10h19"/><circle cx="16.5" cy="14.5" r="1.2"/></svg></span><span class="nav-label">消费账本</span></a>
+      <a href="#/ai" data-page="ai" title="AI 助手"><span class="ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3l1.9 5.3L19 10.2l-5.1 1.9L12 17.5l-1.9-5.4L5 10.2l5.1-1.9L12 3z"/><path d="M19 16l.8 2.2L22 19l-2.2.8L19 22l-.8-2.2L16 19l2.2-.8L19 16z"/></svg></span><span class="nav-label">AI 助手</span></a>
+      <a href="#/daily" data-page="daily" title="群聊日报"><span class="ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M4 5.5A1.5 1.5 0 0 1 5.5 4h10A1.5 1.5 0 0 1 17 5.5V19a2 2 0 0 0 2 2H6a2 2 0 0 1-2-2V5.5z"/><path d="M17 8h2.5A1.5 1.5 0 0 1 21 9.5V19a2 2 0 0 1-2 2"/><path d="M7.5 8h6M7.5 12h6M7.5 16h4"/></svg></span><span class="nav-label">群聊日报</span></a>
+      <a href="#/export" data-page="export" title="导出"><span class="ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M21 8l-9-5-9 5v8l9 5 9-5z"/><path d="M3 8l9 5 9-5M12 13v8"/></svg></span><span class="nav-label">导出</span></a>
+      <a href="#/backup" data-page="backup" title="加密备份"><span class="ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="10" width="16" height="10" rx="2"/><path d="M8 10V7a4 4 0 0 1 8 0v3"/><path d="M12 14v3"/></svg></span><span class="nav-label">加密备份</span></a>
+      <a href="#/cloud" data-page="cloud" title="云端同步"><span class="ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M17.5 19H7a4.5 4.5 0 0 1-.5-8.97A6 6 0 0 1 18.2 9.2 4 4 0 0 1 17.5 19z"/></svg></span><span class="nav-label">云端同步</span></a>
+      <a href="#/mcp" data-page="mcp" title="Agent 接入（微信机器人 / Reader Skill / MCP）"><span class="ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M10.5 13.5a4.6 4.6 0 0 0 6.5 0l2.3-2.3a4.6 4.6 0 1 0-6.5-6.5l-1.2 1.2"/><path d="M13.5 10.5a4.6 4.6 0 0 0-6.5 0l-2.3 2.3a4.6 4.6 0 1 0 6.5 6.5l1.2-1.2"/></svg></span><span class="nav-label">Agent 接入</span></a>
+      <a href="#/logs" data-page="logs" title="日志"><span class="ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M8.5 6H21M8.5 12H21M8.5 18H21"/><path d="M3.5 6h.01M3.5 12h.01M3.5 18h.01"/></svg></span><span class="nav-label">日志</span></a>
+      <a href="#/settings" data-page="settings" title="设置"><span class="ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M21 6h-6M9 6H3M21 12h-9M6 12H3M21 18h-3M12 18H3"/><circle cx="12" cy="6" r="2"/><circle cx="15" cy="12" r="2"/><circle cx="15" cy="18" r="2"/></svg></span><span class="nav-label">设置</span><span id="nav-settings-dot" class="nav-upd-dot" hidden aria-label="有可用更新"></span></a>
     </nav>
 
     <button id="side-update" class="side-update" type="button" hidden title="发现新版本，点击查看更新详情">
@@ -95,6 +96,17 @@
   });
 })();
 </script>
+<div id="sx-offline-banner" class="sx-offline-banner" role="alert" aria-live="assertive" hidden>
+  <span class="sx-off-dot" aria-hidden="true"></span>
+  <div class="sx-off-text">
+    <b>后端服务连接已断开</b>
+    <span id="sx-offline-msg">本地服务暂时无响应，点击功能可能无法生效；请尝试重连，或重新启动 stories-in-wx。</span>
+  </div>
+  <div class="sx-off-ops">
+    <button id="sx-offline-retry" class="btn btn-primary btn-sm" type="button">立即重连</button>
+    <button id="sx-offline-dismiss" class="sx-off-close" type="button" title="暂时收起提示" aria-label="暂时收起提示">×</button>
+  </div>
+</div>
 <div id="sx-update-banner" class="sx-upd-banner" role="status" aria-live="polite" hidden>
   <div class="sx-upd-head">
     <span class="sx-upd-badge" id="sx-upd-ver">发现新版本</span>
@@ -107,7 +119,7 @@
     <button id="sx-upd-ignore" class="btn btn-sm sx-upd-ghost" type="button">忽略此版</button>
   </div>
 </div>
-<script src="/common.js?v=2026120903"></script>
-<script src="/app.js?v=2026120903"></script>
+<script src="/common.js?v=2026121001"></script>
+<script src="/app.js?v=2026121001"></script>
 </body>
 </html>

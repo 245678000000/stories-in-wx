@@ -358,15 +358,20 @@ class DocxBuilder:
 
         info = probe_image_bytes(raw)
         if info is None:
-            # 尝试在 macOS 下用系统内置 sips 把 WEBP/HEIC 等转成 PNG（零外部依赖）
-            if platform.system() == "Darwin" and raw[:4] == b"RIFF" and raw[8:12] == b"WEBP":
-                raw_png = self._convert_to_png_macos(image_path)
-                if raw_png:
-                    info = probe_image_bytes(raw_png)
-                    if info is not None:
-                        raw = raw_png
+            raw_png = self._convert_to_png(image_path, raw)
+            if raw_png:
+                info = probe_image_bytes(raw_png)
+                if info is not None:
+                    raw = raw_png
             if info is None:
                 self.skipped_images += 1
+                try:
+                    log.detailed(
+                        "export",
+                        f"docx 跳过非 PNG/JPEG/GIF 图片（无可用转码器）: {image_path.name}",
+                    )
+                except Exception:
+                    pass
                 return None
 
         ext, _mime, px_w, px_h = info
@@ -378,10 +383,39 @@ class DocxBuilder:
         self._media_exts.add(ext)
         return (rid, px_w, px_h)
 
+    @classmethod
+    def _convert_to_png(cls, src: Path, raw: bytes) -> bytes | None:
+        """优雅兼容 WEBP/HEIC/BMP 等非原生 OOXML 图片格式转 PNG。
+
+        优先尝试可选依赖 Pillow（跨平台，未安装时不报错）；macOS 回退系统内置 sips；
+        Windows 无 Pillow 且无 sips 时返回 None 由上层安全跳过，绝不崩坏文档。
+        """
+        raw_png = cls._convert_to_png_pillow(raw)
+        if raw_png:
+            return raw_png
+        if platform.system() == "Darwin":
+            return cls._convert_to_png_macos(src)
+        return None
+
+    @staticmethod
+    def _convert_to_png_pillow(raw: bytes) -> bytes | None:
+        try:
+            import io
+            from PIL import Image  # type: ignore
+        except Exception:
+            return None
+        try:
+            with Image.open(io.BytesIO(raw)) as img:
+                out = io.BytesIO()
+                img.save(out, format="PNG")
+                return out.getvalue()
+        except Exception:
+            return None
+
     @staticmethod
     def _convert_to_png_macos(src: Path) -> bytes | None:
         try:
-            with tempfile.TemporaryDirectory(prefix="siwx_docx_img_") as td:
+            with tempfile.TemporaryDirectory(prefix="siwx_docx_img_", ignore_cleanup_errors=True) as td:
                 out_p = Path(td) / "img.png"
                 r = subprocess.run(
                     ["sips", "-s", "format", "png", str(src), "--out", str(out_p)],
@@ -561,8 +595,8 @@ class DocxBuilder:
             '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
             '<w:styles xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">'
             "<w:docDefaults><w:rPrDefault><w:rPr>"
-            '<w:rFonts w:ascii="PingFang SC" w:hAnsi="PingFang SC" '
-            'w:eastAsia="Microsoft YaHei" w:cs="PingFang SC"/>'
+            '<w:rFonts w:ascii="Microsoft YaHei" w:hAnsi="Microsoft YaHei" '
+            'w:eastAsia="Microsoft YaHei" w:cs="Microsoft YaHei"/>'
             '<w:color w:val="222824"/>'
             '<w:sz w:val="21"/><w:szCs w:val="21"/>'
             "</w:rPr></w:rPrDefault>"
@@ -694,7 +728,7 @@ def render_html_to_pdf(
             pass
 
     tmp_pdf = out_pdf.with_suffix(".pdf.tmp")
-    with tempfile.TemporaryDirectory(prefix="siwx_pdf_") as td:
+    with tempfile.TemporaryDirectory(prefix="siwx_pdf_", ignore_cleanup_errors=True) as td:
         tmp_html = Path(td) / "export_print.html"
         tmp_html.write_text(prepared, encoding="utf-8")
 
@@ -705,32 +739,37 @@ def render_html_to_pdf(
                 tmp_pdf.unlink(missing_ok=True)
             except OSError:
                 pass
-            cmd = [
-                browser,
-                "--headless=new",
-                "--disable-gpu",
-                "--no-sandbox",
-                "--disable-extensions",
-                "--no-first-run",
-                "--allow-file-access-from-files",
-                header_flag,
-                f"--print-to-pdf={tmp_pdf}",
-                tmp_html.as_uri(),
-            ]
-            try:
-                proc = subprocess.run(
-                    cmd,
-                    capture_output=True,
-                    text=True,
-                    timeout=eff_timeout,
-                    **_no_window_kwargs(),
-                )
-            except subprocess.TimeoutExpired as e:
-                raise RuntimeError(
-                    "PDF 排版超时（数据量较大），建议缩小时间范围或改选 Word (.docx) / HTML 导出"
-                ) from e
-            except OSError as e:
-                raise RuntimeError(f"调用浏览器生成 PDF 失败：{e}") from e
+            # 每次调用分配独立临时 --user-data-dir，避免与用户已打开的 Chrome/Edge 抢 Profile 锁
+            with tempfile.TemporaryDirectory(prefix="siwx_chrome_", ignore_cleanup_errors=True) as chrome_dir:
+                cmd = [
+                    browser,
+                    "--headless=new",
+                    "--disable-gpu",
+                    "--no-sandbox",
+                    "--disable-extensions",
+                    "--no-first-run",
+                    "--allow-file-access-from-files",
+                    f"--user-data-dir={chrome_dir}",
+                    header_flag,
+                    f"--print-to-pdf={tmp_pdf}",
+                    tmp_html.as_uri(),
+                ]
+                try:
+                    proc = subprocess.run(
+                        cmd,
+                        capture_output=True,
+                        text=True,
+                        encoding="utf-8",
+                        errors="replace",
+                        timeout=eff_timeout,
+                        **_no_window_kwargs(),
+                    )
+                except subprocess.TimeoutExpired as e:
+                    raise RuntimeError(
+                        "PDF 排版超时（数据量较大），建议缩小时间范围或改选 Word (.docx) / HTML 导出"
+                    ) from e
+                except OSError as e:
+                    raise RuntimeError(f"调用浏览器生成 PDF 失败：{e}") from e
 
             if tmp_pdf.is_file() and tmp_pdf.stat().st_size > 128:
                 head = tmp_pdf.read_bytes()[:5]

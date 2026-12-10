@@ -21,6 +21,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import platform
 import re
 import shutil
 import subprocess
@@ -37,6 +38,22 @@ from siwx.ai_providers import build_cli_env, find_executable
 
 # 默认同步的云端根目录名
 DEFAULT_REMOTE_DIR = "微信记忆备份"
+_OAUTH_TIMEOUT = 300.0
+_RCLONE_SYNC_TIMEOUT = 1800.0
+
+
+def _no_window_kwargs() -> dict[str, Any]:
+    if platform.system() == "Windows":
+        return {"creationflags": getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000)}
+    return {}
+
+
+def _rclone_install_hint() -> str:
+    if sys.platform == "win32":
+        return "winget install Rclone.Rclone"
+    if sys.platform == "darwin":
+        return "brew install rclone"
+    return "从 https://rclone.org/downloads/ 安装 rclone"
 
 # OAuth 登录流程状态（同一时刻仅允许一个浏览器登录会话）
 _AUTH_LOCK = threading.Lock()
@@ -141,16 +158,71 @@ def _tighten_rclone_conf_perm() -> None:
 
 # ── 系统代理与环境探测 ────────────────────────────────────────────
 
+def _parse_win_proxy_server(raw: str) -> str:
+    """解析 Windows 注册表 Internet Settings 的 ProxyServer 字符串。
+
+    兼容两种常见形态：
+      1. 单值：`127.0.0.1:7890` 或 `http://127.0.0.1:7890`
+      2. 分协议：`http=127.0.0.1:7890;https=127.0.0.1:7890;socks=127.0.0.1:7891`
+    """
+    s = (raw or "").strip()
+    if not s:
+        return ""
+    if "=" in s:
+        by_proto: dict[str, str] = {}
+        for seg in s.split(";"):
+            seg = seg.strip()
+            if "=" not in seg:
+                continue
+            k, v = seg.split("=", 1)
+            k = k.strip().lower()
+            v = v.strip()
+            if k and v:
+                by_proto[k] = v
+        for key, default_scheme in (("https", "http"), ("http", "http"), ("socks", "socks5")):
+            val = by_proto.get(key)
+            if val:
+                return val if "://" in val else f"{default_scheme}://{val}"
+        return ""
+    return s if "://" in s else f"http://{s}"
+
+
+def _detect_windows_proxy() -> str:
+    """通过 winreg 读取 Windows 当前用户的 Internet Settings 系统代理。"""
+    try:
+        import winreg  # type: ignore
+    except ImportError:
+        return ""
+    subkey = r"Software\Microsoft\Windows\CurrentVersion\Internet Settings"
+    try:
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, subkey) as key:
+            enable, _ = winreg.QueryValueEx(key, "ProxyEnable")
+            if not enable:
+                return ""
+            server, _ = winreg.QueryValueEx(key, "ProxyServer")
+            return _parse_win_proxy_server(str(server or ""))
+    except OSError:
+        return ""
+
+
 def detect_system_proxy() -> str:
-    """在 macOS 上通过 scutil --proxy 自动探测当前开启的系统代理地址。"""
+    """跨平台自动探测当前开启的系统代理地址（环境变量 → Windows 注册表 / macOS scutil）。"""
     for k in ("HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy", "ALL_PROXY"):
         v = (os.environ.get(k) or "").strip()
         if v:
             return v
+    if sys.platform == "win32":
+        return _detect_windows_proxy()
     if sys.platform != "darwin":
         return ""
     try:
-        out = subprocess.check_output(["scutil", "--proxy"], text=True, timeout=2.0)
+        out = subprocess.check_output(
+            ["scutil", "--proxy"],
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=2.0,
+        )
     except Exception:
         return ""
 
@@ -186,33 +258,79 @@ def detect_rclone() -> dict[str, Any]:
     """检测本机是否安装了 rclone 及其版本。"""
     exe = find_executable("rclone")
     if not exe:
-        return {"installed": False, "path": "", "version": ""}
+        return {
+            "installed": False,
+            "path": "",
+            "version": "",
+            "install_hint": _rclone_install_hint(),
+        }
     ver = ""
     try:
-        out = subprocess.check_output([exe, "version"], text=True, timeout=3.0, env=build_cli_env())
+        out = subprocess.check_output(
+            [exe, "version"],
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=3.0,
+            env=build_cli_env(),
+            **_no_window_kwargs(),
+        )
         first = out.splitlines()[0].strip() if out else ""
         ver = first
     except Exception:
         ver = "已安装"
-    return {"installed": True, "path": exe, "version": ver}
+    return {
+        "installed": True,
+        "path": exe,
+        "version": ver,
+        "install_hint": _rclone_install_hint(),
+    }
 
 
 def detect_local_cloud_dirs() -> list[dict[str, Any]]:
-    """自动扫描 macOS 本机已挂载的云盘同步文件夹（iCloud / Google Drive / OneDrive / Dropbox）。"""
+    """自动扫描本机已挂载的云盘同步文件夹（macOS & Windows 全覆盖）。"""
     found: list[dict[str, Any]] = []
+    seen_roots: set[str] = set()
     home = Path.home()
 
-    # 1. iCloud Drive
-    icloud = home / "Library" / "Mobile Documents" / "com~apple~CloudDocs"
-    if icloud.is_dir():
+    def _add(label: str, provider: str, root_dir: Path) -> None:
+        if not root_dir.is_dir():
+            return
+        try:
+            norm = str(root_dir.resolve()).casefold()
+        except OSError:
+            norm = str(root_dir).casefold()
+        if norm in seen_roots:
+            return
+        seen_roots.add(norm)
         found.append({
-            "label": "iCloud 云盘",
-            "provider": "icloud",
-            "path": str(icloud / DEFAULT_REMOTE_DIR),
-            "root": str(icloud),
+            "label": label,
+            "provider": provider,
+            "path": str(root_dir / DEFAULT_REMOTE_DIR),
+            "root": str(root_dir),
         })
 
-    # 2. ~/Library/CloudStorage/*（Google Drive / OneDrive / Dropbox / Box 等官方桌面端）
+    if sys.platform == "win32":
+        userprofile = Path(os.environ.get("USERPROFILE") or str(home))
+        for env_key, label in (
+            ("OneDrive", "OneDrive 本地目录"),
+            ("OneDriveConsumer", "OneDrive 个人版本地目录"),
+            ("OneDriveCommercial", "OneDrive 企业版本地目录"),
+        ):
+            val = (os.environ.get(env_key) or "").strip()
+            if val:
+                _add(label, "onedrive_local", Path(val))
+        _add("OneDrive 本地目录", "onedrive_local", userprofile / "OneDrive")
+        _add("Dropbox 本地目录", "dropbox_local", userprofile / "Dropbox")
+        _add("iCloud 云盘", "icloud", userprofile / "iCloudDrive")
+        _add("Google Drive 本地目录", "gdrive_local", userprofile / "Google Drive")
+        return found
+
+    # macOS 1. iCloud Drive
+    icloud = home / "Library" / "Mobile Documents" / "com~apple~CloudDocs"
+    _add("iCloud 云盘", "icloud", icloud)
+
+    # macOS 2. ~/Library/CloudStorage/*（Google Drive / OneDrive / Dropbox / Box 等官方桌面端）
     cs = home / "Library" / "CloudStorage"
     if cs.is_dir():
         for d in sorted(cs.iterdir()):
@@ -231,12 +349,7 @@ def detect_local_cloud_dirs() -> list[dict[str, Any]]:
             else:
                 prov = "local_cloud"
                 label = f"本机云盘 ({d.name})"
-            found.append({
-                "label": label,
-                "provider": prov,
-                "path": str(d / DEFAULT_REMOTE_DIR),
-                "root": str(d),
-            })
+            _add(label, prov, d)
 
     return found
 
@@ -321,7 +434,13 @@ def _rclone_obscure(exe: str, raw_pass: str) -> str:
     """使用 rclone obscure 混淆密码，避免长密码被 rclone 误判。"""
     proc = subprocess.run(
         [exe, "obscure", raw_pass],
-        capture_output=True, text=True, timeout=5.0, env=build_cli_env(),
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        timeout=5.0,
+        env=build_cli_env(),
+        **_no_window_kwargs(),
     )
     if proc.returncode != 0:
         raise RuntimeError(f"密码编码失败: {(proc.stderr or '').strip()[:120]}")
@@ -331,7 +450,7 @@ def _rclone_obscure(exe: str, raw_pass: str) -> str:
 def _create_rclone_remote(remote_name: str, backend: str, params: dict[str, str], cfg: dict[str, Any]) -> None:
     rc = detect_rclone()
     if not rc["installed"]:
-        raise RuntimeError("本机尚未安装 rclone，请先安装 rclone 后重试")
+        raise RuntimeError(f"本机尚未安装 rclone，请先运行 {_rclone_install_hint()} 后重试")
     conf = rclone_conf_path()
     conf.parent.mkdir(parents=True, exist_ok=True)
     cmd = [rc["path"], "--config", str(conf), "config", "create", remote_name, backend]
@@ -339,7 +458,16 @@ def _create_rclone_remote(remote_name: str, backend: str, params: dict[str, str]
         if v != "":
             cmd.append(f"{k}={v}")
     cmd.append("--non-interactive")
-    proc = subprocess.run(cmd, capture_output=True, text=True, timeout=20.0, env=_rclone_env(cfg))
+    proc = subprocess.run(
+        cmd,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        timeout=20.0,
+        env=_rclone_env(cfg),
+        **_no_window_kwargs(),
+    )
     _tighten_rclone_conf_perm()
     if proc.returncode != 0:
         err = (proc.stderr or proc.stdout or "").strip()
@@ -354,7 +482,13 @@ def _delete_rclone_remote(remote_name: str) -> None:
     try:
         subprocess.run(
             [rc["path"], "--config", str(conf), "config", "delete", remote_name],
-            capture_output=True, text=True, timeout=8.0, env=build_cli_env(),
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=8.0,
+            env=build_cli_env(),
+            **_no_window_kwargs(),
         )
     except Exception:
         pass
@@ -373,7 +507,7 @@ def start_oauth_login(provider: str, name: str = "", remote_dir: str = DEFAULT_R
     backend, default_label = prov_map[provider]
     rc = detect_rclone()
     if not rc["installed"]:
-        raise ValueError("尚未安装 rclone，请先在终端运行 brew install rclone")
+        raise ValueError(f"尚未安装 rclone，请先在终端运行 {_rclone_install_hint()}")
 
     cancel_oauth_login()
     cfg = load_config()
@@ -390,6 +524,7 @@ def start_oauth_login(provider: str, name: str = "", remote_dir: str = DEFAULT_R
         errors="replace",
         env=env,
         bufsize=1,
+        **_no_window_kwargs(),
     )
 
     with _AUTH_LOCK:
@@ -407,6 +542,20 @@ def start_oauth_login(provider: str, name: str = "", remote_dir: str = DEFAULT_R
     def _watcher():
         lines: list[str] = []
         url_re = re.compile(r"https?://127\.0\.0\.1:\d+/auth\S*")
+        timed_out = False
+
+        def _on_oauth_timeout():
+            nonlocal timed_out
+            timed_out = True
+            if proc.poll() is None:
+                try:
+                    proc.terminate()
+                except Exception:
+                    pass
+
+        watchdog = threading.Timer(_OAUTH_TIMEOUT, _on_oauth_timeout)
+        watchdog.daemon = True
+        watchdog.start()
         try:
             assert proc.stdout is not None
             for raw in proc.stdout:
@@ -421,7 +570,7 @@ def start_oauth_login(provider: str, name: str = "", remote_dir: str = DEFAULT_R
             full_out = "\n".join(lines)
             # 提取 rclone authorize 输出的 OAuth JSON Token（绝不写入日志）
             tm = re.search(r"--->\s*(\{[\s\S]*?\})\s*<---", full_out)
-            if rc_code == 0 and tm:
+            if rc_code == 0 and tm and not timed_out:
                 token_json = tm.group(1).strip()
                 remote_name = f"siwx_{backend}_{uuid.uuid4().hex[:6]}"
                 params: dict[str, str] = {"token": token_json}
@@ -448,7 +597,11 @@ def start_oauth_login(provider: str, name: str = "", remote_dir: str = DEFAULT_R
                 with _AUTH_LOCK:
                     if _AUTH_STATE["proc"] is proc and _AUTH_STATE["status"] == "waiting":
                         _AUTH_STATE["status"] = "error"
-                        _AUTH_STATE["message"] = "授权未完成或被取消，请检查系统代理是否正常后重试。"
+                        _AUTH_STATE["message"] = (
+                            "授权超时，已自动清理进程，请重试。"
+                            if timed_out
+                            else "授权未完成或被取消，请检查系统代理是否正常后重试。"
+                        )
                         _AUTH_STATE["proc"] = None
         except Exception as e:
             with _AUTH_LOCK:
@@ -456,6 +609,22 @@ def start_oauth_login(provider: str, name: str = "", remote_dir: str = DEFAULT_R
                     _AUTH_STATE["status"] = "error"
                     _AUTH_STATE["message"] = f"授权异常：{e}"
                     _AUTH_STATE["proc"] = None
+        finally:
+            watchdog.cancel()
+            if proc.poll() is None:
+                try:
+                    proc.terminate()
+                    proc.wait(timeout=2)
+                except Exception:
+                    try:
+                        proc.kill()
+                    except Exception:
+                        pass
+            if proc.stdout is not None:
+                try:
+                    proc.stdout.close()
+                except Exception:
+                    pass
 
     threading.Thread(target=_watcher, daemon=True).start()
     # 给 rclone 0.4 秒打印本地回调地址，便于首帧即返回 auth_url
@@ -527,7 +696,7 @@ def add_webdav_target(data: dict[str, Any]) -> dict[str, Any]:
 
     rc = detect_rclone()
     if not rc["installed"]:
-        raise ValueError("本机未安装 rclone")
+        raise ValueError(f"本机未安装 rclone，请先运行 {_rclone_install_hint()}")
     obscured = _rclone_obscure(rc["path"], password)
     remote_name = f"siwx_webdav_{uuid.uuid4().hex[:6]}"
     _create_rclone_remote(remote_name, "webdav", {
@@ -656,7 +825,7 @@ def test_target(tid: str) -> dict[str, Any]:
 
     rc = detect_rclone()
     if not rc["installed"]:
-        return {"ok": False, "ms": 0, "detail": "本机未安装 rclone"}
+        return {"ok": False, "ms": 0, "detail": f"本机未安装 rclone，请先运行 {_rclone_install_hint()}"}
     conf = rclone_conf_path()
     rname = str(t.get("remote_name") or "")
     env = _rclone_env(cfg)
@@ -665,7 +834,13 @@ def test_target(tid: str) -> dict[str, Any]:
     try:
         proc = subprocess.run(
             [rc["path"], "--config", str(conf), "about", f"{rname}:", "--json"],
-            capture_output=True, text=True, timeout=18.0, env=env,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=18.0,
+            env=env,
+            **_no_window_kwargs(),
         )
         if proc.returncode == 0 and proc.stdout.strip().startswith("{"):
             info = json.loads(proc.stdout)
@@ -693,7 +868,13 @@ def test_target(tid: str) -> dict[str, Any]:
     try:
         proc = subprocess.run(
             [rc["path"], "--config", str(conf), "lsd", probe_target, "--max-depth", "1"],
-            capture_output=True, text=True, timeout=18.0, env=env,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=18.0,
+            env=env,
+            **_no_window_kwargs(),
         )
         if proc.returncode == 0:
             return {
@@ -1053,32 +1234,72 @@ def start_sync(target_ids: list[str] | None = None, db_password: str = "") -> di
                             errors="replace",
                             env=env,
                             bufsize=1,
+                            **_no_window_kwargs(),
                         )
                         with _SYNC_LOCK:
                             _SYNC_STATE["proc"] = proc
                         last_stat = ""
                         err_lines: list[str] = []
-                        assert proc.stdout is not None
-                        for raw in proc.stdout:
-                            line = raw.strip()
-                            if not line:
-                                continue
-                            if "Transferred:" in line or "%" in line:
-                                last_stat = line
-                                m_pct = re.search(r"(\d{1,3})%", line)
-                                if m_pct:
-                                    sub_p = int(m_pct.group(1))
-                                    span = 48 / max(1, total_targets)
-                                    _set_progress(int(base_pct + sub_p * span / 100), f"{t_name}: {line[:90]}", t_name)
-                                _append_log(line)
-                            elif "ERROR" in line or "Failed" in line or "Copied" in line:
-                                _append_log(line)
-                                if "ERROR" in line or "Failed" in line:
-                                    err_lines.append(line)
-                        code = proc.wait(timeout=30)
-                        with _SYNC_LOCK:
-                            _SYNC_STATE["proc"] = None
-                        if code == 0:
+                        sync_timed_out = False
+
+                        def _on_sync_timeout(p=proc):
+                            nonlocal sync_timed_out
+                            sync_timed_out = True
+                            if p.poll() is None:
+                                try:
+                                    p.terminate()
+                                except Exception:
+                                    pass
+
+                        sync_watchdog = threading.Timer(_RCLONE_SYNC_TIMEOUT, _on_sync_timeout)
+                        sync_watchdog.daemon = True
+                        sync_watchdog.start()
+                        code = -1
+                        try:
+                            assert proc.stdout is not None
+                            for raw in proc.stdout:
+                                line = raw.strip()
+                                if not line:
+                                    continue
+                                if "Transferred:" in line or "%" in line:
+                                    last_stat = line
+                                    m_pct = re.search(r"(\d{1,3})%", line)
+                                    if m_pct:
+                                        sub_p = int(m_pct.group(1))
+                                        span = 48 / max(1, total_targets)
+                                        _set_progress(int(base_pct + sub_p * span / 100), f"{t_name}: {line[:90]}", t_name)
+                                    _append_log(line)
+                                elif "ERROR" in line or "Failed" in line or "Copied" in line:
+                                    _append_log(line)
+                                    if "ERROR" in line or "Failed" in line:
+                                        err_lines.append(line)
+                            code = proc.wait(timeout=30)
+                        except subprocess.TimeoutExpired:
+                            sync_timed_out = True
+                        finally:
+                            sync_watchdog.cancel()
+                            if proc.poll() is None:
+                                try:
+                                    proc.terminate()
+                                    proc.wait(timeout=2)
+                                except Exception:
+                                    try:
+                                        proc.kill()
+                                    except Exception:
+                                        pass
+                            if proc.stdout is not None:
+                                try:
+                                    proc.stdout.close()
+                                except Exception:
+                                    pass
+                            with _SYNC_LOCK:
+                                if _SYNC_STATE.get("proc") is proc:
+                                    _SYNC_STATE["proc"] = None
+                        if sync_timed_out:
+                            t_ok = False
+                            t_msg = "rclone 同步超时，已安全终止子进程"
+                            _append_log(f"× 「{t_name}」{t_msg}")
+                        elif code == 0:
                             t_ok = True
                             t_msg = last_stat or "增量同步完成（无变更或已全部上传）"
                             _append_log(f"√ 「{t_name}」同步成功")

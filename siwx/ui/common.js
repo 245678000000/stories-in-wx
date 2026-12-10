@@ -50,7 +50,47 @@
     return `${d.getFullYear()}/${p(d.getMonth() + 1)}/${p(d.getDate())}`;
   }
   async function fetchJSON(url, opts) {
-    const r = await fetch(url, opts);
+    const o = opts ? Object.assign({}, opts) : {};
+    const rawTimeout = o.timeout;
+    delete o.timeout;
+    // 默认 25s 超时，防止挂死请求长期占用浏览器 6 并发连接槽；传 0 或 false 可禁用
+    const timeoutMs = rawTimeout === undefined ? 25000 : Number(rawTimeout);
+    let ctrl = null;
+    let timer = null;
+    let timedOut = false;
+    let extSignal = null;
+    let onExtAbort = null;
+    if (timeoutMs > 0 && typeof AbortController === 'function') {
+      ctrl = new AbortController();
+      if (o.signal) {
+        extSignal = o.signal;
+        if (extSignal.aborted) {
+          ctrl.abort();
+        } else {
+          onExtAbort = () => ctrl.abort();
+          extSignal.addEventListener('abort', onExtAbort, { once: true });
+        }
+      }
+      o.signal = ctrl.signal;
+      timer = setTimeout(() => {
+        timedOut = true;
+        ctrl.abort();
+      }, timeoutMs);
+    }
+    let r;
+    try {
+      r = await fetch(url, o);
+    } catch (e) {
+      if (timedOut) {
+        throw new Error('请求超时，请检查本地后端服务是否正常后重试');
+      }
+      throw e;
+    } finally {
+      if (timer) clearTimeout(timer);
+      if (extSignal && onExtAbort) {
+        extSignal.removeEventListener('abort', onExtAbort);
+      }
+    }
     const j = await r.json().catch(() => ({}));
     if (!r.ok) {
       // 后端错误响应自带中文文案，优先透传；响应体不是 JSON（后端未起 /
@@ -79,7 +119,7 @@
           if (stop) return;
           let job;
           try {
-            job = await (await fetch('/api/job')).json();
+            job = await fetchJSON('/api/job', { timeout: 8000 });
           } catch (e) {
             // 后端重启/瞬时网络失败时不能直接 return：续跑的 setTimeout 只在成功
             // 分支里，一次抖动就会既不再轮询、也永不回调 onDone（按钮永久卡死）。

@@ -19,6 +19,33 @@ from siwx import logger as _log
 _PATH_CACHE = {}
 
 
+def _is_windows() -> bool:
+    """统一 Windows 平台判定（兼容测试中 mock os.name 或 sys.platform）。"""
+    return os.name == "nt" or sys.platform == "win32"
+
+
+def _probe_dir_writable(target: Path) -> bool:
+    """通过真实创建并删除临时文件检验目录可写性（替代 Windows 下失效的 os.access）。"""
+    probe_path = None
+    try:
+        target.mkdir(parents=True, exist_ok=True)
+        fd, name = tempfile.mkstemp(prefix=".siwx_probe_", dir=str(target))
+        probe_path = Path(name)
+        try:
+            os.write(fd, b"")
+        finally:
+            os.close(fd)
+        probe_path.unlink(missing_ok=True)
+        return True
+    except OSError:
+        if probe_path is not None:
+            try:
+                probe_path.unlink(missing_ok=True)
+            except OSError:
+                pass
+        return False
+
+
 def app_root() -> Path:
     # 1. 显式环境变量覆盖
     env_root = os.environ.get("SIWX_ROOT", "")
@@ -31,9 +58,33 @@ def app_root() -> Path:
         _log.warn("paths", _log.desensitize_msg(
             f"SIWX_ROOT 指向的目录不存在，已忽略: {env_root}"))
 
-    # 2. PyInstaller 打包：exe 所在目录
+    # 2. PyInstaller 打包
     if getattr(sys, "frozen", False):
-        return Path(sys.executable).resolve().parent
+        exe_dir = Path(sys.executable).resolve().parent
+        if _is_windows():
+            # Windows 打包态（兼容 onedir 下 <root>\siwx-backend\siwx-backend.exe 与单目录形态）：
+            # 优先检查外壳根目录（若 exe 位于 siwx-backend 子目录）与 exe 所在目录是否存在
+            # 便携标记 .portable 或历史 output/ 且真实可写；否则默认落到 %LOCALAPPDATA%\stories-in-wx，
+            # 避免污染桌面/下载或写入只读 Program Files。
+            portable_candidates = (
+                [exe_dir.parent, exe_dir]
+                if exe_dir.name.lower() == "siwx-backend"
+                else [exe_dir]
+            )
+            for cand in portable_candidates:
+                has_portable_or_legacy = (
+                    (cand / ".portable").exists()
+                    or (cand / "output").is_dir()
+                )
+                if has_portable_or_legacy and _probe_dir_writable(cand):
+                    return cand
+            target = data_dir()
+            try:
+                target.mkdir(parents=True, exist_ok=True)
+            except OSError:
+                pass
+            return target
+        return exe_dir
 
     # 3. 源码运行：入口脚本（run.py）所在目录
     #    比 __file__ 更可靠：即使用户从别的目录 import siwx，
@@ -71,7 +122,7 @@ def data_dir() -> Path:
         # 原样返回：可以是尚未创建的目录（调用方负责 mkdir），
         # 也不做 resolve，避免吞掉用户显式写下的相对/符号链接路径。
         return Path(env_data)
-    if os.name == "nt":
+    if _is_windows():
         base = (os.environ.get("LOCALAPPDATA")
                 or os.environ.get("USERPROFILE")
                 or tempfile.gettempdir())
@@ -89,39 +140,52 @@ def data_dir() -> Path:
 
 
 def _writable_fallback(subdir: str, primary: Path) -> Path:
-    """主路径不可创建/不可写时，回退到 %USERPROFILE%\\stories-in-wx\\<subdir>。
+    """主路径不可创建/不可写时，回退到系统可写数据目录。
 
-    这个函数在 Web API 热路径里会频繁调用。旧实现每次都创建并删除
-    `.siwx_probe` 做写探针；在 Windows/杀软环境下这个操作会明显拖慢
-    `/api/chat/sessions`。同一进程内路径可用性不会频繁变化，因此首
-    次探测后缓存结果即可。
+    这个函数在 Web API 热路径里会频繁调用。同一进程内路径可用性不会频繁变化，
+    首次探测后缓存结果即可。Windows 下 os.access 会忽略 NTFS ACL 导致假阳性，
+    因此必须使用真实临时文件试写验证。
     """
     key = (subdir, str(primary))
     cached = _PATH_CACHE.get(key)
     if cached is not None:
         return cached
-    try:
-        # 热路径优化：若目录已存在且系统判断可写，直接返回；避免每个新进程
-        # 首次请求都创建/删除 .siwx_probe（Windows 上可慢到数百 ms）。
-        if primary.is_dir() and os.access(primary, os.W_OK):
-            _PATH_CACHE[key] = primary
-            return primary
-        primary.mkdir(parents=True, exist_ok=True)
-        # 新建目录或权限不明确时再真正试写一次。
-        probe = primary / ".siwx_probe"
-        probe.write_bytes(b"")
-        probe.unlink(missing_ok=True)
+
+    if not _is_windows():
+        try:
+            if primary.is_dir() and os.access(primary, os.W_OK):
+                _PATH_CACHE[key] = primary
+                return primary
+        except OSError:
+            pass
+
+    if _probe_dir_writable(primary):
         _PATH_CACHE[key] = primary
         return primary
+
+    candidates = [
+        data_dir() / subdir,
+        Path(os.environ.get("USERPROFILE") or str(Path.home())) / "stories-in-wx" / subdir,
+        Path(tempfile.gettempdir()) / "stories-in-wx" / subdir,
+    ]
+    seen = {str(primary)}
+    fallback = candidates[0]
+    for cand in candidates:
+        c_str = str(cand)
+        if c_str in seen:
+            continue
+        seen.add(c_str)
+        if _probe_dir_writable(cand):
+            fallback = cand
+            break
+
+    # 主路径不可写、产物位置悄然改变——"找不到导出的文件"的根因。
+    # 有 _PATH_CACHE，每进程只触发一次，不会刷屏。
+    _log.warn("paths", f"{subdir} 主路径不可写，回退: {fallback}")
+    try:
+        fallback.mkdir(parents=True, exist_ok=True)
     except OSError:
         pass
-    fallback = Path(os.environ.get("USERPROFILE", ".")) / "stories-in-wx" / subdir
-    # 主路径不可写、产物位置悄然改变——"找不到导出的文件"的根因。
-    # 注意：不要包 desensitize_msg（warn 控制台路径本就不脱敏，包了反而双重
-    # 脱敏；脱敏规则在日志页/导出的展示层统一处理）。有 _PATH_CACHE，每进程
-    # 只触发一次，不会刷屏。
-    _log.warn("paths", f"{subdir} 主路径不可写，回退: {fallback}")
-    fallback.mkdir(parents=True, exist_ok=True)
     _PATH_CACHE[key] = fallback
     return fallback
 

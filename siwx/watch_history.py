@@ -9,6 +9,7 @@
 """
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import re
 import sqlite3
@@ -47,7 +48,36 @@ def _contact_db_path(account: str) -> Path:
     return _watch_dir() / f"{account}_contacts.sqlite"
 
 
+def _sqlite_ro_uri(path: Path) -> str:
+    """构造安全的只读 SQLite file URI，避免路径含 #/?/% 时打开失败。"""
+    return Path(path).resolve().as_uri() + "?mode=ro"
+
+
+def _open_rw_db(path: Path) -> sqlite3.Connection:
+    conn = sqlite3.connect(path, timeout=5.0)
+    try:
+        conn.execute("PRAGMA journal_mode=WAL")
+        conn.execute("PRAGMA busy_timeout=5000")
+    except sqlite3.Error:
+        pass
+    return conn
+
+
+def _open_ro_db(path: Path) -> sqlite3.Connection:
+    conn = sqlite3.connect(_sqlite_ro_uri(path), uri=True, timeout=5.0)
+    try:
+        conn.execute("PRAGMA busy_timeout=5000")
+    except sqlite3.Error:
+        pass
+    return conn
+
+
 def _init_revoke_db(conn: sqlite3.Connection) -> None:
+    try:
+        conn.execute("PRAGMA journal_mode=WAL")
+        conn.execute("PRAGMA busy_timeout=5000")
+    except sqlite3.Error:
+        pass
     conn.executescript("""
         CREATE TABLE IF NOT EXISTS seen_msgs (
             chat_hash TEXT NOT NULL,
@@ -82,6 +112,11 @@ def _init_revoke_db(conn: sqlite3.Connection) -> None:
 
 
 def _init_contact_db(conn: sqlite3.Connection) -> None:
+    try:
+        conn.execute("PRAGMA journal_mode=WAL")
+        conn.execute("PRAGMA busy_timeout=5000")
+    except sqlite3.Error:
+        pass
     conn.executescript("""
         CREATE TABLE IF NOT EXISTS contact_snap (
             username TEXT PRIMARY KEY,
@@ -160,58 +195,55 @@ def scan_recent_for_revokes(account: str, acc_dir: Path | None = None) -> dict[s
     for db, tables in by_shard.items():
         if db.name.startswith("biz_message"):
             continue
-        conn = sqlite3.connect(f"file:{db}?mode=ro", uri=True)
         try:
-            smap = api_chat._sender_map(conn)
-            for table in tables:
-                chat = tmap.get(table, "")
-                if not chat or api_chat._is_official_account(chat):
-                    continue
-                is_group = chat.endswith("@chatroom")
-                try:
-                    cur = conn.execute(
-                        f"SELECT local_id, server_id, local_type, create_time, "
-                        f"origin_source, real_sender_id, message_content "
-                        f"FROM [{table}] WHERE create_time >= ? "
-                        f"ORDER BY create_time DESC LIMIT 400",
-                        (cutoff,),
-                    )
-                except sqlite3.Error:
-                    continue
-                for lid, sid, ltype, ts, origin, rsid, raw in cur:
-                    if raw is None:
+            with contextlib.closing(_open_ro_db(db)) as conn:
+                smap = api_chat._sender_map(conn)
+                for table in tables:
+                    chat = tmap.get(table, "")
+                    if not chat or api_chat._is_official_account(chat):
                         continue
-                    text = api_chat._decode_content(raw)
-                    if not text:
-                        continue
-                    sid_s = str(sid or "")
-                    lid_i = int(lid or 0)
-                    ts_i = int(ts or 0)
-                    ltype_i = int(ltype or 0)
-
-                    if _is_revoke_row(ltype_i, text):
-                        m_new = _NEWMSGID_RE.search(text)
-                        target_sid = m_new.group(1) if m_new else sid_s
-                        m_rep = _REPLACEMSG_RE.search(text)
-                        notice = (m_rep.group(1).strip() if m_rep else text.strip())[:200]
-                        revoke_rows.append((table, chat, target_sid, sid_s, lid_i, ts_i, notice))
-                    else:
-                        p_sender, preview = _clean_preview(ltype_i, text)
-                        if not preview:
-                            continue
-                        sender = p_sender or api_chat._resolve_row_sender(
-                            text, origin, rsid, smap, my_base, self_ids, is_group, chat
+                    is_group = chat.endswith("@chatroom")
+                    try:
+                        cur = conn.execute(
+                            f"SELECT local_id, server_id, local_type, create_time, "
+                            f"origin_source, real_sender_id, message_content "
+                            f"FROM [{table}] WHERE create_time >= ? "
+                            f"ORDER BY create_time DESC LIMIT 400",
+                            (cutoff,),
                         )
-                        seen_rows.append((table, sid_s, lid_i, ts_i, sender, ltype_i, preview, now))
+                    except sqlite3.Error:
+                        continue
+                    for lid, sid, ltype, ts, origin, rsid, raw in cur:
+                        if raw is None:
+                            continue
+                        text = api_chat._decode_content(raw)
+                        if not text:
+                            continue
+                        sid_s = str(sid or "")
+                        lid_i = int(lid or 0)
+                        ts_i = int(ts or 0)
+                        ltype_i = int(ltype or 0)
+
+                        if _is_revoke_row(ltype_i, text):
+                            m_new = _NEWMSGID_RE.search(text)
+                            target_sid = m_new.group(1) if m_new else sid_s
+                            m_rep = _REPLACEMSG_RE.search(text)
+                            notice = (m_rep.group(1).strip() if m_rep else text.strip())[:200]
+                            revoke_rows.append((table, chat, target_sid, sid_s, lid_i, ts_i, notice))
+                        else:
+                            p_sender, preview = _clean_preview(ltype_i, text)
+                            if not preview:
+                                continue
+                            sender = p_sender or api_chat._resolve_row_sender(
+                                text, origin, rsid, smap, my_base, self_ids, is_group, chat
+                            )
+                            seen_rows.append((table, sid_s, lid_i, ts_i, sender, ltype_i, preview, now))
         except sqlite3.Error:
             continue
-        finally:
-            conn.close()
 
     captured = 0
     with _LOCK:
-        wconn = sqlite3.connect(_revoke_db_path(account))
-        try:
+        with contextlib.closing(_open_rw_db(_revoke_db_path(account))) as wconn:
             _init_revoke_db(wconn)
             if seen_rows:
                 wconn.executemany(
@@ -248,8 +280,6 @@ def scan_recent_for_revokes(account: str, acc_dir: Path | None = None) -> dict[s
             # 定期清理超出滚动窗口的旧指纹（已捕获的 revoked_events 永久保留）
             wconn.execute("DELETE FROM seen_msgs WHERE seen_at < ?", (now - _SEEN_KEEP_SECONDS,))
             wconn.commit()
-        finally:
-            wconn.close()
 
     if captured:
         _slog.info("watch", f"防撤回留痕新捕获 {captured} 条被撤回的原消息 (account={account})")
@@ -271,8 +301,7 @@ def attach_revoked_originals(account: str, chat: str, msgs: list[dict]) -> None:
     by_sid: dict[str, dict] = {}
     by_lid: dict[int, dict] = {}
     try:
-        conn = sqlite3.connect(f"file:{dbp}?mode=ro", uri=True)
-        try:
+        with contextlib.closing(_open_ro_db(dbp)) as conn:
             for sid, lid, ts, sender, orig_text in conn.execute(
                 "SELECT server_id, local_id, ts, sender, orig_text FROM revoked_events WHERE chat_hash = ?",
                 (table,),
@@ -282,8 +311,6 @@ def attach_revoked_originals(account: str, chat: str, msgs: list[dict]) -> None:
                     by_sid[str(sid)] = rec
                 if lid:
                     by_lid[int(lid)] = rec
-        finally:
-            conn.close()
     except sqlite3.Error:
         return
 
@@ -312,8 +339,7 @@ def list_revokes(account: str, limit: int = 100) -> list[dict[str, Any]]:
 
     out = []
     try:
-        conn = sqlite3.connect(f"file:{dbp}?mode=ro", uri=True)
-        try:
+        with contextlib.closing(_open_ro_db(dbp)) as conn:
             for row in conn.execute(
                 """SELECT chat, server_id, local_id, ts, sender, orig_text, revoke_notice, captured_at
                    FROM revoked_events ORDER BY ts DESC, id DESC LIMIT ?""",
@@ -332,8 +358,6 @@ def list_revokes(account: str, limit: int = 100) -> list[dict[str, Any]]:
                     "revoke_notice": notice,
                     "captured_at": cap_at,
                 })
-        finally:
-            conn.close()
     except sqlite3.Error:
         return []
     return out
@@ -352,53 +376,50 @@ def check_contact_changes(account: str, acc_dir: Path | None = None) -> dict[str
 
     now = int(time.time())
     cur_map: dict[str, tuple[str, str, str, int, int]] = {}
-    conn = sqlite3.connect(f"file:{cdb}?mode=ro", uri=True)
     try:
-        # 统计各群当前成员数
-        room_counts: dict[str, int] = {}
-        try:
-            for uname, cnt in conn.execute(
-                """SELECT cr.username, COUNT(cm.member_id)
-                   FROM chat_room cr
-                   LEFT JOIN chatroom_member cm ON cr.id = cm.room_id
-                   GROUP BY cr.id"""
-            ):
-                u = (uname or "").strip()
-                if u:
-                    room_counts[u] = int(cnt or 0)
-        except sqlite3.Error:
-            pass
+        with contextlib.closing(_open_ro_db(cdb)) as conn:
+            # 统计各群当前成员数
+            room_counts: dict[str, int] = {}
+            try:
+                for uname, cnt in conn.execute(
+                    """SELECT cr.username, COUNT(cm.member_id)
+                       FROM chat_room cr
+                       LEFT JOIN chatroom_member cm ON cr.id = cm.room_id
+                       GROUP BY cr.id"""
+                ):
+                    u = (uname or "").strip()
+                    if u:
+                        room_counts[u] = int(cnt or 0)
+            except sqlite3.Error:
+                pass
 
-        # 仅追踪真实好友与群聊（排除公众号 gh_ 与系统占位）
-        for un, remark, nick, alias, ltype, dflag in conn.execute(
-            "SELECT username, remark, nick_name, alias, local_type, delete_flag FROM contact"
-        ):
-            un = (un or "").strip()
-            if not un or un.startswith("gh_") or int(dflag or 0) != 0:
-                continue
-            is_grp = 1 if (un.endswith("@chatroom") or un.endswith("@im.chatroom")) else 0
-            # 普通好友 local_type 通常为 1/2/3；群聊一律保留
-            if not is_grp and int(ltype or 0) not in (1, 2, 3, 5):
-                continue
-            rm = (remark or "").strip()
-            nk = (nick or "").strip()
-            al = (alias or "").strip()
-            disp = rm or nk or al or un
-            mcnt = room_counts.get(un, 0) if is_grp else 0
-            cur_map[un] = (disp, rm, nk, is_grp, mcnt)
+            # 仅追踪真实好友与群聊（排除公众号 gh_ 与系统占位）
+            for un, remark, nick, alias, ltype, dflag in conn.execute(
+                "SELECT username, remark, nick_name, alias, local_type, delete_flag FROM contact"
+            ):
+                un = (un or "").strip()
+                if not un or un.startswith("gh_") or int(dflag or 0) != 0:
+                    continue
+                is_grp = 1 if (un.endswith("@chatroom") or un.endswith("@im.chatroom")) else 0
+                # 普通好友 local_type 通常为 1/2/3；群聊一律保留
+                if not is_grp and int(ltype or 0) not in (1, 2, 3, 5):
+                    continue
+                rm = (remark or "").strip()
+                nk = (nick or "").strip()
+                al = (alias or "").strip()
+                disp = rm or nk or al or un
+                mcnt = room_counts.get(un, 0) if is_grp else 0
+                cur_map[un] = (disp, rm, nk, is_grp, mcnt)
     except sqlite3.Error as e:
         _slog.detailed("watch", f"读取 contact.db 失败: {e}")
         return {"baseline": 0, "added_events": 0}
-    finally:
-        conn.close()
 
     if not cur_map:
         return {"baseline": 0, "added_events": 0}
 
     events: list[tuple] = []
     with _LOCK:
-        wconn = sqlite3.connect(_contact_db_path(account))
-        try:
+        with contextlib.closing(_open_rw_db(_contact_db_path(account))) as wconn:
             _init_contact_db(wconn)
             prev_map = {
                 row[0]: (row[1], row[2], row[3], int(row[4]), int(row[5]))
@@ -424,7 +445,7 @@ def check_contact_changes(account: str, acc_dir: Path | None = None) -> dict[str
                         if is_grp and mcnt != o_mcnt and (mcnt > 0 or o_mcnt > 0):
                             diff = mcnt - o_mcnt
                             sign = f"+{diff}" if diff > 0 else str(diff)
-                            events.append((now, "room_members_changed", un, disp, f"群人数变化：{o_mcnt} 人 → {mcnt} 人（{sign}）"))
+                            events.append((now, "room_members_changed", un, disp, f"群人数变化：{o_mcnt} 人 -> {mcnt} 人（{sign}）"))
                 # 检查移除的联系人（单次骤降超过 200 人通常是库未同步完，跳过防误报）
                 removed = [u for u in prev_map if u not in cur_map]
                 if 0 < len(removed) <= 100:
@@ -446,8 +467,6 @@ def check_contact_changes(account: str, acc_dir: Path | None = None) -> dict[str
                 [(un, d, rm, nk, ig, mc, now) for un, (d, rm, nk, ig, mc) in cur_map.items()],
             )
             wconn.commit()
-        finally:
-            wconn.close()
 
     if events:
         _slog.info("watch", f"检测到 {len(events)} 条联系人/群聊变动 (account={account})")
@@ -467,8 +486,7 @@ def list_contact_events(account: str, limit: int = 120) -> dict[str, Any]:
     items = []
     baseline = 0
     try:
-        conn = sqlite3.connect(f"file:{dbp}?mode=ro", uri=True)
-        try:
+        with contextlib.closing(_open_ro_db(dbp)) as conn:
             row = conn.execute("SELECT COUNT(*) FROM contact_snap").fetchone()
             baseline = int(row[0]) if row else 0
             for ts, kind, un, disp, detail in conn.execute(
@@ -482,8 +500,6 @@ def list_contact_events(account: str, limit: int = 120) -> dict[str, Any]:
                     "display": disp,
                     "detail": detail,
                 })
-        finally:
-            conn.close()
     except sqlite3.Error:
         return {"baseline_count": 0, "items": []}
     return {"baseline_count": baseline, "items": items}
@@ -500,13 +516,12 @@ def scan_recent_peer_anomalies(account: str) -> int:
     if not msg_dir.is_dir():
         return 0
 
-    import contextlib as _ctx
     names: dict[str, str] = {}
     md5_to_user: dict[str, str] = {}
     cdb = acc / "contact" / "contact.db"
     if cdb.is_file():
         try:
-            with _ctx.closing(sqlite3.connect(f"file:{cdb}?mode=ro", uri=True)) as c:
+            with contextlib.closing(_open_ro_db(cdb)) as c:
                 for un, remark, nick, alias in c.execute(
                     "SELECT username, remark, nick_name, alias FROM contact"
                 ):
@@ -521,11 +536,13 @@ def scan_recent_peer_anomalies(account: str) -> int:
     if not md5_to_user:
         return 0
 
+    from siwx import api_chat
+
     cutoff = int(time.time()) - _SEEN_SCAN_WINDOW
     found: list[tuple[int, str, str, str, str]] = []
     for dbp in sorted(msg_dir.glob("message_*.db")):
         try:
-            with _ctx.closing(sqlite3.connect(f"file:{dbp}?mode=ro", uri=True)) as conn:
+            with contextlib.closing(_open_ro_db(dbp)) as conn:
                 for (tn,) in conn.execute(
                     "SELECT name FROM sqlite_master WHERE type='table' AND name LIKE 'Msg_%'"
                 ):
@@ -535,7 +552,7 @@ def scan_recent_peer_anomalies(account: str) -> int:
                     try:
                         rows = conn.execute(
                             f'SELECT create_time, message_content FROM "{tn}" '
-                            f'WHERE local_type = 10000 AND create_time >= ?',
+                            f'WHERE local_type IN (10000, 10002) AND create_time >= ?',
                             (cutoff,),
                         ).fetchall()
                     except sqlite3.Error:
@@ -543,7 +560,7 @@ def scan_recent_peer_anomalies(account: str) -> int:
                     for ct, mc in rows:
                         if not mc:
                             continue
-                        s = mc.decode("utf-8", "ignore") if isinstance(mc, bytes) else str(mc)
+                        s = api_chat._decode_content(mc)
                         ts_i = int(ct or 0)
                         if "开启了朋友验证" in s or "你还不是他（她）朋友" in s or "你还不是他(她)朋友" in s:
                             found.append((ts_i, "peer_deleted_me", un, names.get(un, un), "发消息触发朋友验证（疑似对方已将你删除）"))
@@ -558,7 +575,7 @@ def scan_recent_peer_anomalies(account: str) -> int:
     dbp = _contact_db_path(account)
     added = 0
     with _LOCK:
-        with _ctx.closing(sqlite3.connect(dbp)) as wconn:
+        with contextlib.closing(_open_rw_db(dbp)) as wconn:
             _init_contact_db(wconn)
             for ts_i, kind, un, disp, detail in found:
                 exists = wconn.execute(

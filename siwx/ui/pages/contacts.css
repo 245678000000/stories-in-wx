@@ -350,7 +350,7 @@ html[data-theme="dark"] .ct-pill--black { color: #f87171; }
   color: var(--muted);
 }
 .ct-alias {
-  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-family: var(--font-mono, "SF Mono", "Cascadia Mono", Consolas, ui-monospace, SFMono-Regular, Menlo, monospace);
   color: var(--text);
   background: var(--card-alt);
   padding: 1px 6px;
@@ -358,7 +358,7 @@ html[data-theme="dark"] .ct-pill--black { color: #f87171; }
   border: 1px solid var(--line);
 }
 .ct-wxid {
-  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-family: var(--font-mono, "SF Mono", "Cascadia Mono", Consolas, ui-monospace, SFMono-Regular, Menlo, monospace);
   font-size: 11.5px;
   color: var(--faint);
 }

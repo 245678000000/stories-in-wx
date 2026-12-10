@@ -91,6 +91,11 @@ _KIND_TYPES = {
 }
 
 
+def _sqlite_ro_uri(path: Path) -> str:
+    """构造安全的只读 SQLite file URI，防止路径含 #/?/% 等字符时打开失败。"""
+    return Path(path).resolve().as_uri() + "?mode=ro"
+
+
 def _dir_signature(msg_dir: Path):
     """基于目录内 *.db 的 (文件名, 大小, mtime_ns) 生成签名；失败返回 None。
 
@@ -731,9 +736,8 @@ def accounts():
         sdb = d / "session" / "session.db"
         if sdb.is_file():
             try:
-                conn = sqlite3.connect(sdb)
-                sessions = conn.execute("SELECT COUNT(*) FROM SessionTable").fetchone()[0]
-                conn.close()
+                with closing(sqlite3.connect(_sqlite_ro_uri(sdb), uri=True)) as conn:
+                    sessions = conn.execute("SELECT COUNT(*) FROM SessionTable").fetchone()[0]
             except sqlite3.Error as e:
                 _logger.detailed("api", f"[accounts] session.db 读取失败 "
                                         f"account={acc}: {e}")
@@ -761,28 +765,27 @@ def sessions():
     items = {}
 
     if sdb.is_file():
-        conn = sqlite3.connect(sdb)
-        try:
-            for un, summary, ts in conn.execute(
-                    "SELECT username, summary, sort_timestamp FROM SessionTable"):
-                un = (un or "").strip()
-                summary = (summary or "").strip()
-                ts = ts or 0
-                if un and not _is_ghost_session(un, summary, ts):
-                    items[un] = {"username": un, "summary": summary,
-                                 "last_time": ts}
-        except sqlite3.Error as e:
-            # SessionTable 损坏 → 尝试 Name2Id。这里没有摘要/时间，按幽灵会话规则不
-            # 做空会话过滤，否则损坏库下会完全没有列表。
-            _logger.warn("api", f"[sessions] SessionTable 读取失败，降级 Name2Id "
-                                f"account={account}: {e}")
+        with closing(sqlite3.connect(_sqlite_ro_uri(sdb), uri=True)) as conn:
             try:
-                for (un,) in conn.execute("SELECT user_name FROM Name2Id"):
-                    if un and un not in items:
-                        items[un] = {"username": un, "summary": "", "last_time": 0}
-            except sqlite3.Error as e2:
-                _logger.warn("api", f"[sessions] Name2Id 降级也失败 account={account}: {e2}")
-        conn.close()
+                for un, summary, ts in conn.execute(
+                        "SELECT username, summary, sort_timestamp FROM SessionTable"):
+                    un = (un or "").strip()
+                    summary = (summary or "").strip()
+                    ts = ts or 0
+                    if un and not _is_ghost_session(un, summary, ts):
+                        items[un] = {"username": un, "summary": summary,
+                                     "last_time": ts}
+            except sqlite3.Error as e:
+                # SessionTable 损坏 -> 尝试 Name2Id。这里没有摘要/时间，按幽灵会话规则不
+                # 做空会话过滤，否则损坏库下会完全没有列表。
+                _logger.warn("api", f"[sessions] SessionTable 读取失败，降级 Name2Id "
+                                    f"account={account}: {e}")
+                try:
+                    for (un,) in conn.execute("SELECT user_name FROM Name2Id"):
+                        if un and un not in items:
+                            items[un] = {"username": un, "summary": "", "last_time": 0}
+                except sqlite3.Error as e2:
+                    _logger.warn("api", f"[sessions] Name2Id 降级也失败 account={account}: {e2}")
 
     if not items:
         _logger.warn("api", f"[sessions] session.db 无会话，降级扫描 message 分片 "
@@ -990,15 +993,20 @@ def _iter_dataitem_blocks(text: str):
         pos = i
 
 
-def _parse_recordinfo(text: str, resolve_many=None, _depth: int = 0) -> dict:
+def _parse_recordinfo(text: str, resolve_many=None, _depth: int = 0,
+                      rec_id: str = "", rec_inventory: dict | None = None,
+                      rec_chat: str = "", rec_ts: int = 0) -> dict:
     """appmsg type=19 合并转发与 type=24 微信收藏笔记热解析（D5）。
 
-    除普通合并转发外，完整支持微信收藏笔记（WeNote）：
+    除普通合并转发外，完整支持微信收藏笔记（WeNote）与微信 4.x Rec 本地缓存：
     - 识别 <type>24</type> 或 htmlid="WeNote*"，空标题自动显示「微信笔记」；
     - 过滤内部排版元数据 WeNoteHtmlFile（*.htm），不再向用户露出乱码文件名；
-    - 直接从 <dataitem> 提取 <fullmd5>/<thumbfullmd5> 供图片高清加载与导出
-      （收藏笔记与跨群转发的子项图片不依赖 fromnewmsgid 回查）；
-    - 笔记正文放宽截断上限至 4000 字符并优先于内嵌图片展示。
+    - 保留每条 <dataitem> 在 <datalist> 中的 0-based 原始序号 recIdx，精准对齐
+      msg/attach/{md5(chat)}/{YYYY-MM}/Rec/{rec_id}/{Img,V,F}/ 磁盘文件；
+    - 去重键纳入 dataid / fromnewmsgid / 原始时间 / 大小，避免连发多条同发送者
+      视频或图片在 sourcetime 为字符串（ts=0）时被误吞；
+    - 直接从 <dataitem> 提取 <fullmd5>/<thumbfullmd5>、<duration>/<datasize> 供
+      前端展示视频封面、时长、体积并直连播放/下载。
     返回 {"title": str, "count": int, "items": [item...], "is_note": bool}。
     """
     is_note = bool(
@@ -1007,10 +1015,17 @@ def _parse_recordinfo(text: str, resolve_many=None, _depth: int = 0) -> dict:
         or 'htmlid="WeNote' in (text or "")
     )
     title = _xml_text(html.unescape(_tag_text(text, "title"))) or ("微信笔记" if is_note else "聊天记录")
+    inv = rec_inventory if (_depth == 0 and isinstance(rec_inventory, dict)) else None
+    inv_imgs = inv.get("images", set()) if inv else set()
+    inv_vids = inv.get("videos", set()) if inv else set()
+    inv_files = inv.get("files", {}) if inv else {}
+
     items = []
-    for open_tag, blk in _iter_dataitem_blocks(text or ""):
+    for raw_idx, (open_tag, blk) in enumerate(_iter_dataitem_blocks(text or "")):
         dtm = re.search(r'datatype="(\d+)"', open_tag)
         dtype = dtm.group(1) if dtm else ""
+        didm = re.search(r'dataid="([^"]*)"', open_tag)
+        dataid = didm.group(1).strip() if didm else ""
         hidm = re.search(r'htmlid="([^"]*)"', open_tag)
         htmlid = hidm.group(1).strip() if hidm else ""
         dtitle_raw = _xml_text(html.unescape(_tag_text(blk, "datatitle"))) or ""
@@ -1021,14 +1036,15 @@ def _parse_recordinfo(text: str, resolve_many=None, _depth: int = 0) -> dict:
         ):
             continue
         sender = _xml_text(html.unescape(_tag_text(blk, "sourcename"))) or ""
+        raw_st = (_tag_text(blk, "sourcetime") or "").strip()
         time_s = ""
         try:
-            ts = int((_tag_text(blk, "sourcetime") or "").strip() or 0)
+            ts = int(raw_st or 0)
         except ValueError:
             ts = 0
             # 字符串形态且被 HTML 实体转义（"2026-02-03&#x20;11:14:46"），
             # 还有 12 小时制（"2026-09-04 05:33 PM"）→ 统一归一为 24h 显示
-            raw_t = html.unescape(_tag_text(blk, "sourcetime") or "")
+            raw_t = html.unescape(raw_st)
             m_t = re.match(r"\s*(\d{4})-(\d{1,2})-(\d{1,2})[ T](\d{1,2}):(\d{2})"
                            r"(?::\d{2})?\s*([AaPp]\.?[Mm]\.?)?", raw_t)
             if m_t:
@@ -1054,8 +1070,14 @@ def _parse_recordinfo(text: str, resolve_many=None, _depth: int = 0) -> dict:
                 blk = re.sub(r"<recordinfo>.*</recordinfo>", "", blk, flags=re.S)
                 desc = _xml_text(html.unescape(_tag_text(blk, "datadesc"))) or ""
                 dtitle = _xml_text(html.unescape(_tag_text(blk, "datatitle"))) or ""
-        key = (dtype, sender, ts, desc, dtitle)
-        # 仅折叠紧邻的完全重复（防解析瑕疵双计），其余保留
+
+        src_id = _tag_text(blk, "fromnewmsgid").strip()
+        dur_s = (_tag_text(blk, "duration") or "").strip()
+        dsize_s = (_tag_text(blk, "datasize") or _tag_text(blk, "filesize") or "").strip()
+        dfmt = (_tag_text(blk, "datafmt") or "").strip().lower()
+
+        key = (dtype, sender, ts, raw_st, desc, dtitle, dataid, src_id, dsize_s, dur_s)
+        # 仅折叠紧邻的完全重复（防解析瑕疵双计）；不同 dataid / fromnewmsgid 绝不误吞
         if items and items[-1]["_key"] == key:
             continue
         body = (desc or dtitle or (nested["title"] if nested else "")
@@ -1063,6 +1085,8 @@ def _parse_recordinfo(text: str, resolve_many=None, _depth: int = 0) -> dict:
         text_cap = 4000 if (is_note and kind == "text") else 200
         item = {"sender": sender, "ts": ts, "time": time_s,
                 "text": body[:text_cap], "datatype": dtype, "kind": kind}
+        if _depth == 0:
+            item["recIdx"] = raw_idx
         if dtitle:
             item["title"] = dtitle[:200]
         if htmlid:
@@ -1077,8 +1101,33 @@ def _parse_recordinfo(text: str, resolve_many=None, _depth: int = 0) -> dict:
                     item["thumbMd5"] = tmd5
             elif len(tmd5) == 32 and re.fullmatch(r"[0-9a-f]{32}", tmd5):
                 item["md5"] = tmd5
+        if kind == "video":
+            vmeta = {}
+            if dur_s.isdigit() and int(dur_s) > 0:
+                vmeta["duration"] = int(dur_s)
+            if dsize_s.isdigit() and int(dsize_s) > 0:
+                vmeta["size"] = int(dsize_s)
+            if vmeta:
+                item["video"] = vmeta
+        elif kind == "file":
+            fmeta = {}
+            if dsize_s.isdigit() and int(dsize_s) > 0:
+                fmeta["size"] = int(dsize_s)
+            if dfmt:
+                fmeta["ext"] = dfmt[:16]
+            if fmeta:
+                item["file"] = fmeta
+
+        # 绑定微信 4.x Rec 目录本地缓存标记（图片/视频封面、明文 MP4、明文文件）
+        if _depth == 0 and rec_id:
+            if raw_idx in inv_imgs:
+                item["hasRecImg"] = True
+            if kind == "video":
+                item["videoCached"] = raw_idx in inv_vids
+            if raw_idx in inv_files:
+                item["recFileName"] = inv_files[raw_idx]
+
         # 指回原始消息的引用（issue #31：图片/文件归属）
-        src_id = _tag_text(blk, "fromnewmsgid").strip()
         if src_id.isdigit():
             item["srcMsgId"] = int(src_id)
         src_lid = _tag_text(blk, "srcMsgLocalid").strip()
@@ -1153,6 +1202,12 @@ def _parse_recordinfo(text: str, resolve_many=None, _depth: int = 0) -> dict:
     out = {"title": title, "count": len(items), "items": items}
     if is_note:
         out["is_note"] = True
+    if _depth == 0 and rec_id:
+        out["recId"] = rec_id
+        if rec_chat:
+            out["recChat"] = rec_chat
+        if rec_ts:
+            out["recTs"] = int(rec_ts)
     return out
 
 
@@ -1341,7 +1396,9 @@ def _parse_finder_feed(text: str):
     }
 
 
-def parse_quote_or_link(t: int, text: str, local_id=None, ts=None, resolve_many=None):
+def parse_quote_or_link(t: int, text: str, local_id=None, ts=None,
+                        resolve_many=None, packed=None, account: str = "",
+                        chat: str = ""):
     """type 57 / 49 的引用与链接卡统一分流（公共函数）。
 
     build_messages / messages / export_stream._enrich_row 三处原先逐字重复
@@ -1377,7 +1434,15 @@ def parse_quote_or_link(t: int, text: str, local_id=None, ts=None, resolve_many=
                                           f"raw_len={len(text or '')} raw_head={_raw_head(text)}",
                                  ring=False)
         elif _is_recordinfo(text):
-            record = _parse_recordinfo(text, resolve_many)
+            rec_id = media.extract_rec_dir_id(packed)
+            rec_inv = None
+            if rec_id and account and chat:
+                rec_inv = media.inspect_rec_inventory(account, chat, rec_id, ts=ts or 0)
+            record = _parse_recordinfo(
+                text, resolve_many,
+                rec_id=rec_id, rec_inventory=rec_inv,
+                rec_chat=chat, rec_ts=ts or 0,
+            )
         elif "<finderFeed>" in text:
             # 视频号卡片：占位 title/url（升级提示页）没有展示价值，不生成链接卡
             channels = _parse_finder_feed(text)
@@ -1736,7 +1801,7 @@ def _decoded_shard(db: Path, table: str):
 
 def _enrich_chat_row(local_id, server_id, t, ts, origin, rsid, text, packed,
                      smap, names, my_base, self_ids, is_group, chat,
-                     resolve_many=None) -> dict:
+                     resolve_many=None, account: str = "") -> dict:
     """单条消息行 → 前端气泡形状。/messages 的富化逻辑，普通分页与筛选
     搜索两条路径共用；text 必须已经过 _decode_content。
 
@@ -1775,7 +1840,8 @@ def _enrich_chat_row(local_id, server_id, t, ts, origin, rsid, text, packed,
 
     md5, bubble_md5, voice_meta, sticker, video_meta = enrich_message_row(base_t, text, packed)
     quote, link, record, channels = parse_quote_or_link(
-        base_t, text, local_id=local_id, ts=ts, resolve_many=resolve_many)
+        base_t, text, local_id=local_id, ts=ts, resolve_many=resolve_many,
+        packed=packed, account=account, chat=chat)
     kind = message_kind(base_t, quote, link, channels, record)
     return {
         "id": local_id, "platformMessageId": str(server_id or ""),
@@ -1968,7 +2034,7 @@ def _filtered_messages_response(acc, account, chat, table, names, my_base,
         msgs.append(_enrich_chat_row(
             local_id, server_id, t, ts, origin, rsid, text, packed, smap,
             names, my_base, self_ids, is_group, chat,
-            resolve_many=resolve_many))
+            resolve_many=resolve_many, account=account))
     try:
         from siwx import watch_history
         watch_history.attach_revoked_originals(account, chat, msgs)
@@ -2134,7 +2200,8 @@ def messages():
         msgs.append(_enrich_chat_row(
             local_id, server_id, ltype, ts, origin, rsid,
             _decode_content(content), packed, smap,
-            names, my_base, self_ids, is_group, chat, resolve_many=resolve_many))
+            names, my_base, self_ids, is_group, chat,
+            resolve_many=resolve_many, account=account))
     try:
         from siwx import watch_history
         watch_history.attach_revoked_originals(account, chat, msgs)
@@ -2540,6 +2607,87 @@ def media_video():
                         "reason": "read_failed"}), 404
 
 
+def _parse_rec_media_args():
+    """校验合并转发 Rec 媒体接口通用参数（防路径穿越与非法下标）。"""
+    account = (request.args.get("account") or "").strip()
+    chat = (request.args.get("chat") or "").strip()
+    rec_id = (request.args.get("rec_id") or "").strip().lower()
+    idx_s = (request.args.get("idx") or "").strip()
+    ts_s = (request.args.get("ts") or "0").strip()
+    if not account or not chat or not rec_id or not idx_s.isdigit():
+        return None, (jsonify({"error": "参数缺失或非法"}), 400)
+    if not validate.valid_account(account):
+        return None, (jsonify({"error": "account 参数非法"}), 400)
+    if not re.fullmatch(r"[0-9a-f]{16}", rec_id):
+        return None, (jsonify({"error": "rec_id 参数非法"}), 400)
+    idx = int(idx_s)
+    if idx < 0 or idx > 9999:
+        return None, (jsonify({"error": "idx 超出范围"}), 400)
+    ts = int(ts_s) if ts_s.isdigit() else 0
+    return (account, chat, rec_id, idx, ts), None
+
+
+@bp.get("/media/rec/image")
+def media_rec_image():
+    """合并转发 Rec/Img/{idx}(_t) 解密图片或视频封面按需返回。"""
+    parsed, err = _parse_rec_media_args()
+    if err is not None:
+        return err
+    account, chat, rec_id, idx, ts = parsed
+    want_thumb = request.args.get("thumb", "") in ("1", "true")
+    try:
+        dec = media.read_rec_image(account, chat, rec_id, idx, ts=ts, thumb=want_thumb)
+        if dec is None:
+            return jsonify({"error": "图片未在本机", "reason": "not_on_disk"}), 404
+        body, ctype = dec
+        return Response(body, mimetype=ctype,
+                        headers={"Cache-Control": "private, max-age=86400"})
+    except Exception as e:  # noqa: BLE001
+        _logger.detailed("api", f"[rec-img] 读取失败 rec={rec_id} idx={idx}: {e}")
+        return jsonify({"error": "图片解密失败", "reason": "decrypt_failed"}), 404
+
+
+@bp.get("/media/rec/video")
+def media_rec_video():
+    """合并转发内嵌视频 Rec/V/{idx}.mp4 流式播放（支持 Range 拖拽）。"""
+    from flask import send_file
+    parsed, err = _parse_rec_media_args()
+    if err is not None:
+        return err
+    account, chat, rec_id, idx, ts = parsed
+    download = request.args.get("download", "") in ("1", "true")
+    try:
+        vp = media.locate_rec_video(account, chat, rec_id, idx, ts=ts)
+        if vp is None or not vp.is_file():
+            return jsonify({"error": "视频尚未在微信中下载缓存", "reason": "not_on_disk"}), 404
+        resp = send_file(vp, mimetype="video/mp4", conditional=True,
+                         as_attachment=download,
+                         download_name=f"siwx_rec_{rec_id[:8]}_{idx}.mp4")
+        resp.headers["Cache-Control"] = "private, max-age=86400"
+        return resp
+    except Exception as e:  # noqa: BLE001
+        _logger.detailed("api", f"[rec-video] 读取失败 rec={rec_id} idx={idx}: {e}")
+        return jsonify({"error": "视频读取失败", "reason": "read_failed"}), 404
+
+
+@bp.get("/media/rec/file")
+def media_rec_file():
+    """合并转发内嵌文件 Rec/F/{idx}/<文件名> 安全下载。"""
+    from flask import send_file
+    parsed, err = _parse_rec_media_args()
+    if err is not None:
+        return err
+    account, chat, rec_id, idx, ts = parsed
+    try:
+        fp = media.locate_rec_file(account, chat, rec_id, idx, ts=ts)
+        if fp is None or not fp.is_file():
+            return jsonify({"error": "文件未在本机缓存", "reason": "not_on_disk"}), 404
+        return send_file(fp, as_attachment=True, download_name=fp.name)
+    except Exception as e:  # noqa: BLE001
+        _logger.detailed("api", f"[rec-file] 读取失败 rec={rec_id} idx={idx}: {e}")
+        return jsonify({"error": "文件读取失败", "reason": "read_failed"}), 404
+
+
 # ── 动画表情（type 47）───────────────────────────────────────────────
 # 本地 Emoticon 缓存是微信私有封装（非 V2 容器、无已知图像签名），解不开；
 # 消息 XML 的 cdnurl 指向的 CDN 资源实测是明文 GIF/PNG，按需拉取。
@@ -2642,7 +2790,8 @@ def media_gallery():
         m = _enrich_chat_row(
             local_id, server_id, ltype, ts, origin, rsid,
             _decode_content(content), packed, smap,
-            names, my_base, self_ids, is_group, chat, resolve_many=resolve_many,
+            names, my_base, self_ids, is_group, chat,
+            resolve_many=resolve_many, account=account,
         )
         base_t = (ltype or 0) & 0xFFFF
         if base_t == 3:
@@ -2772,42 +2921,40 @@ def _collect_group_members(acc: Path, account: str, chat: str) -> list[dict]:
     contact_info: dict[str, dict] = {}
 
     if contact_db.is_file():
-        conn = sqlite3.connect(f"file:{contact_db}?mode=ro", uri=True)
-        try:
-            row = conn.execute(
-                "SELECT id, owner, ext_buffer FROM chat_room WHERE username = ? LIMIT 1",
-                (chat,),
-            ).fetchone()
-            room_id = None
-            if row:
-                room_id, owner, ext_buf = row[0], (row[1] or "").strip(), row[2]
-                group_nicks, admins, ext_order = _parse_chatroom_ext_buffer(ext_buf)
-                member_usernames.extend(ext_order)
-            if room_id is not None:
-                for (u,) in conn.execute(
-                    """SELECT c.username FROM chatroom_member cm
-                       JOIN contact c ON c.id = cm.member_id
-                       WHERE cm.room_id = ?""",
-                    (room_id,),
+        with closing(sqlite3.connect(_sqlite_ro_uri(contact_db), uri=True)) as conn:
+            try:
+                row = conn.execute(
+                    "SELECT id, owner, ext_buffer FROM chat_room WHERE username = ? LIMIT 1",
+                    (chat,),
+                ).fetchone()
+                room_id = None
+                if row:
+                    room_id, owner, ext_buf = row[0], (row[1] or "").strip(), row[2]
+                    group_nicks, admins, ext_order = _parse_chatroom_ext_buffer(ext_buf)
+                    member_usernames.extend(ext_order)
+                if room_id is not None:
+                    for (u,) in conn.execute(
+                        """SELECT c.username FROM chatroom_member cm
+                           JOIN contact c ON c.id = cm.member_id
+                           WHERE cm.room_id = ?""",
+                        (room_id,),
+                    ):
+                        u = (u or "").strip()
+                        if u and u not in member_usernames:
+                            member_usernames.append(u)
+                # 批量读取 contact 详细信息
+                for un, remark, nick, alias in conn.execute(
+                    "SELECT username, remark, nick_name, alias FROM contact"
                 ):
-                    u = (u or "").strip()
-                    if u and u not in member_usernames:
-                        member_usernames.append(u)
-            # 批量读取 contact 详细信息
-            for un, remark, nick, alias in conn.execute(
-                "SELECT username, remark, nick_name, alias FROM contact"
-            ):
-                un = (un or "").strip()
-                if un:
-                    contact_info[un] = {
-                        "remark": (remark or "").strip(),
-                        "nick_name": (nick or "").strip(),
-                        "alias": (alias or "").strip(),
-                    }
-        except sqlite3.Error as e:
-            _logger.detailed("api", f"[members] 读取 contact.db 失败 chat={chat}: {e}")
-        finally:
-            conn.close()
+                    un = (un or "").strip()
+                    if un:
+                        contact_info[un] = {
+                            "remark": (remark or "").strip(),
+                            "nick_name": (nick or "").strip(),
+                            "alias": (alias or "").strip(),
+                        }
+            except sqlite3.Error as e:
+                _logger.detailed("api", f"[members] 读取 contact.db 失败 chat={chat}: {e}")
 
     # 统计每位成员在该群里的真实发言数（顺带把已退群但曾发言的历史成员也收进来）
     msg_counts: dict[str, int] = {}
@@ -2959,32 +3106,28 @@ def _table_to_chat_map(acc: Path) -> dict[str, str]:
     tmap: dict[str, str] = {}
     sdb = acc / "session" / "session.db"
     if sdb.is_file():
-        conn = sqlite3.connect(f"file:{sdb}?mode=ro", uri=True)
-        try:
-            for (un,) in conn.execute("SELECT username FROM SessionTable"):
-                un = (un or "").strip()
-                if un:
-                    tmap["Msg_" + hashlib.md5(un.encode()).hexdigest()] = un
-        except sqlite3.Error:
-            pass
-        finally:
-            conn.close()
+        with closing(sqlite3.connect(_sqlite_ro_uri(sdb), uri=True)) as conn:
+            try:
+                for (un,) in conn.execute("SELECT username FROM SessionTable"):
+                    un = (un or "").strip()
+                    if un:
+                        tmap["Msg_" + hashlib.md5(un.encode()).hexdigest()] = un
+            except sqlite3.Error:
+                pass
     cdb = acc / "contact" / "contact.db"
     if cdb.is_file():
-        conn = sqlite3.connect(f"file:{cdb}?mode=ro", uri=True)
-        try:
-            for (un,) in conn.execute("SELECT username FROM contact"):
-                un = (un or "").strip()
-                if un:
-                    tmap.setdefault("Msg_" + hashlib.md5(un.encode()).hexdigest(), un)
-            for (un,) in conn.execute("SELECT username FROM chat_room"):
-                un = (un or "").strip()
-                if un:
-                    tmap.setdefault("Msg_" + hashlib.md5(un.encode()).hexdigest(), un)
-        except sqlite3.Error:
-            pass
-        finally:
-            conn.close()
+        with closing(sqlite3.connect(_sqlite_ro_uri(cdb), uri=True)) as conn:
+            try:
+                for (un,) in conn.execute("SELECT username FROM contact"):
+                    un = (un or "").strip()
+                    if un:
+                        tmap.setdefault("Msg_" + hashlib.md5(un.encode()).hexdigest(), un)
+                for (un,) in conn.execute("SELECT username FROM chat_room"):
+                    un = (un or "").strip()
+                    if un:
+                        tmap.setdefault("Msg_" + hashlib.md5(un.encode()).hexdigest(), un)
+            except sqlite3.Error:
+                pass
     return tmap
 
 
@@ -3046,7 +3189,7 @@ def run_global_search(
     for db, tables in by_shard.items():
         if not include_official and db.name.startswith("biz_message"):
             continue
-        conn = sqlite3.connect(f"file:{db}?mode=ro", uri=True)
+        conn = sqlite3.connect(_sqlite_ro_uri(db), uri=True)
         try:
             smap = _sender_map(conn)
             for table in tables:

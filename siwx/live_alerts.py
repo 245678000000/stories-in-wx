@@ -10,6 +10,7 @@
 """
 from __future__ import annotations
 
+import ctypes
 import html
 import json
 import os
@@ -66,7 +67,36 @@ def _events_db_path(account: str) -> Path:
     return d / f"{account}_alerts.sqlite"
 
 
+def _sqlite_ro_uri(path: Path) -> str:
+    """构造安全的只读 SQLite file URI，避免路径含 #/?/% 时打开失败。"""
+    return Path(path).resolve().as_uri() + "?mode=ro"
+
+
+def _open_rw_db(path: Path) -> sqlite3.Connection:
+    conn = sqlite3.connect(path, timeout=5.0)
+    try:
+        conn.execute("PRAGMA journal_mode=WAL")
+        conn.execute("PRAGMA busy_timeout=5000")
+    except sqlite3.Error:
+        pass
+    return conn
+
+
+def _open_ro_db(path: Path) -> sqlite3.Connection:
+    conn = sqlite3.connect(_sqlite_ro_uri(path), uri=True, timeout=5.0)
+    try:
+        conn.execute("PRAGMA busy_timeout=5000")
+    except sqlite3.Error:
+        pass
+    return conn
+
+
 def _init_events_db(conn: sqlite3.Connection) -> None:
+    try:
+        conn.execute("PRAGMA journal_mode=WAL")
+        conn.execute("PRAGMA busy_timeout=5000")
+    except sqlite3.Error:
+        pass
     conn.executescript("""
         CREATE TABLE IF NOT EXISTS alert_events (
             id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -285,6 +315,154 @@ def _no_window_kwargs() -> dict[str, Any]:
     return {}
 
 
+_WIN_WECHAT_MAIN_CLASSES = (
+    "WeChatMainWndForPC",
+    "Qt51514QWindowIcon",
+)
+_WIN_BALLOON_WAIT_MS = 4500
+
+
+def _activate_wechat_window_win32() -> dict[str, Any]:
+    """纯 ctypes.windll.user32 唤起微信窗口（支持最小化到托盘隐藏窗口，零 PowerShell/SAC 风险）。"""
+    try:
+        user32 = ctypes.windll.user32
+        kernel32 = ctypes.windll.kernel32
+    except Exception as e:
+        return {"ok": False, "message": f"无法访问 Windows user32 API：{e}"}
+
+    # 显式声明 64 位安全的句柄/参数类型，避免 64 位 HWND 截断
+    try:
+        user32.FindWindowW.argtypes = [ctypes.c_wchar_p, ctypes.c_wchar_p]
+        user32.FindWindowW.restype = ctypes.c_void_p
+        user32.GetClassNameW.argtypes = [ctypes.c_void_p, ctypes.c_wchar_p, ctypes.c_int]
+        user32.GetClassNameW.restype = ctypes.c_int
+        user32.GetWindowTextW.argtypes = [ctypes.c_void_p, ctypes.c_wchar_p, ctypes.c_int]
+        user32.GetWindowTextW.restype = ctypes.c_int
+        user32.GetWindowThreadProcessId.argtypes = [ctypes.c_void_p, ctypes.POINTER(ctypes.c_uint32)]
+        user32.GetWindowThreadProcessId.restype = ctypes.c_uint32
+        user32.IsWindowVisible.argtypes = [ctypes.c_void_p]
+        user32.IsWindowVisible.restype = ctypes.c_int
+        user32.IsIconic.argtypes = [ctypes.c_void_p]
+        user32.IsIconic.restype = ctypes.c_int
+        user32.ShowWindow.argtypes = [ctypes.c_void_p, ctypes.c_int]
+        user32.ShowWindow.restype = ctypes.c_int
+        user32.SetForegroundWindow.argtypes = [ctypes.c_void_p]
+        user32.SetForegroundWindow.restype = ctypes.c_int
+        user32.BringWindowToTop.argtypes = [ctypes.c_void_p]
+        user32.BringWindowToTop.restype = ctypes.c_int
+        user32.GetForegroundWindow.argtypes = []
+        user32.GetForegroundWindow.restype = ctypes.c_void_p
+        user32.AttachThreadInput.argtypes = [ctypes.c_uint32, ctypes.c_uint32, ctypes.c_int]
+        user32.AttachThreadInput.restype = ctypes.c_int
+        kernel32.GetCurrentThreadId.argtypes = []
+        kernel32.GetCurrentThreadId.restype = ctypes.c_uint32
+    except (AttributeError, TypeError):
+        pass
+
+    try:
+        from siwx.discover import find_wechat_pids
+        wx_pids = set(find_wechat_pids())
+    except Exception:
+        wx_pids = set()
+
+    # (score, hwnd): 分数越高越优先作为微信主窗口（支持托盘隐藏窗口）
+    candidates: list[tuple[int, int]] = []
+    enum_proc_type = getattr(ctypes, "WINFUNCTYPE", ctypes.CFUNCTYPE)(
+        ctypes.c_int, ctypes.c_void_p, ctypes.c_void_p
+    )
+
+    def _on_window(hwnd, _lparam):
+        if not hwnd:
+            return 1
+        cls_buf = ctypes.create_unicode_buffer(256)
+        cls_len = int(user32.GetClassNameW(hwnd, cls_buf, 256) or 0)
+        cls_name = cls_buf.value[:cls_len] if cls_len > 0 else ""
+
+        pid = ctypes.c_uint32(0)
+        user32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
+        in_wx_pid = bool(wx_pids and pid.value in wx_pids)
+        is_exact_cls = cls_name in _WIN_WECHAT_MAIN_CLASSES
+
+        if not in_wx_pid and not is_exact_cls:
+            return 1
+
+        title_buf = ctypes.create_unicode_buffer(256)
+        t_len = int(user32.GetWindowTextW(hwnd, title_buf, 256) or 0)
+        title = title_buf.value[:t_len].strip() if t_len > 0 else ""
+        visible = bool(user32.IsWindowVisible(hwnd))
+        cls_low = cls_name.lower()
+
+        score = 0
+        if is_exact_cls:
+            score += 100
+        elif "wechat" in cls_low or "weixin" in cls_low or "mmui" in cls_low:
+            score += 60
+        elif cls_name.startswith("Qt5") and "Window" in cls_name:
+            score += 45
+        if in_wx_pid:
+            score += 20
+        if title in ("微信", "WeChat", "Weixin"):
+            score += 30
+        elif title:
+            score += 10
+        if visible:
+            score += 15
+
+        if score > 20:
+            candidates.append((score, int(hwnd)))
+        return 1
+
+    try:
+        cb = enum_proc_type(_on_window)
+        user32.EnumWindows(cb, 0)
+    except Exception:
+        pass
+
+    target_hwnd = None
+    if candidates:
+        candidates.sort(key=lambda x: x[0], reverse=True)
+        target_hwnd = candidates[0][1]
+    else:
+        # 兜底按经典托盘主窗口类名直接查找
+        for cls_name in _WIN_WECHAT_MAIN_CLASSES:
+            try:
+                h = user32.FindWindowW(cls_name, None)
+                if h:
+                    target_hwnd = int(h)
+                    break
+            except Exception:
+                continue
+
+    if not target_hwnd:
+        if not wx_pids:
+            return {"ok": False, "message": "未检测到运行中的微信进程，请先启动微信"}
+        return {"ok": False, "message": "未找到可唤醒的微信主窗口"}
+
+    SW_SHOW = 5
+    SW_RESTORE = 9
+    try:
+        # 托盘隐藏或最小化窗口需先恢复再展示
+        if not user32.IsWindowVisible(target_hwnd):
+            user32.ShowWindow(target_hwnd, SW_SHOW)
+        user32.ShowWindow(target_hwnd, SW_RESTORE)
+        user32.BringWindowToTop(target_hwnd)
+        ok = bool(user32.SetForegroundWindow(target_hwnd))
+        if not ok:
+            fg = user32.GetForegroundWindow()
+            cur_tid = int(kernel32.GetCurrentThreadId() or 0)
+            fg_tid = int(user32.GetWindowThreadProcessId(fg, None) or 0) if fg else 0
+            if fg_tid and cur_tid and fg_tid != cur_tid:
+                user32.AttachThreadInput(fg_tid, cur_tid, 1)
+                try:
+                    user32.BringWindowToTop(target_hwnd)
+                    user32.SetForegroundWindow(target_hwnd)
+                finally:
+                    user32.AttachThreadInput(fg_tid, cur_tid, 0)
+        return {"ok": True, "message": "已将微信切到前台"}
+    except Exception as e:
+        return {"ok": False, "message": f"唤起微信窗口失败：{e}"}
+
+
 def activate_wechat_window() -> dict[str, Any]:
     """一键将本机微信窗口唤起到前台，方便用户手点抢红包或回复消息。"""
     sys_name = platform.system()
@@ -302,26 +480,7 @@ def activate_wechat_window() -> dict[str, Any]:
             return {"ok": True, "message": "已将微信切到前台"}
 
         if sys_name == "Windows":
-            ps = (
-                "Add-Type @'\n"
-                "using System;\n"
-                "using System.Runtime.InteropServices;\n"
-                "public class WxFocus {\n"
-                "  [DllImport(\"user32.dll\")] public static extern bool ShowWindow(IntPtr hWnd, int nCmdShow);\n"
-                "  [DllImport(\"user32.dll\")] public static extern bool SetForegroundWindow(IntPtr hWnd);\n"
-                "}\n"
-                "'@;\n"
-                "$p = Get-Process -Name WeChat,Weixin -ErrorAction SilentlyContinue | Where-Object { $_.MainWindowHandle -ne 0 } | Select-Object -First 1;\n"
-                "if ($p) { [WxFocus]::ShowWindow($p.MainWindowHandle, 9) | Out-Null; [WxFocus]::SetForegroundWindow($p.MainWindowHandle) | Out-Null; exit 0 } else { exit 1 }"
-            )
-            r = subprocess.run(
-                ["powershell", "-NoProfile", "-Command", ps],
-                capture_output=True, text=True, timeout=6,
-                **_no_window_kwargs(),
-            )
-            if r.returncode == 0:
-                return {"ok": True, "message": "已将微信切到前台"}
-            return {"ok": False, "message": "未找到正在显示的微信主窗口（可能已最小化到托盘）"}
+            return _activate_wechat_window_win32()
 
         return {"ok": False, "message": "当前系统暂不支持自动切回微信窗口"}
     except Exception as e:
@@ -357,8 +516,61 @@ def play_alert_sound(kind: str = "red_packet") -> None:
     threading.Thread(target=_play, name="siwx-alert-sound", daemon=True).start()
 
 
+def _send_windows_notification(title: str, subtitle: str, body: str, sound: bool = True) -> None:
+    """Windows 原生通知发送（后台线程调用）：优先 WinRT Toast，失败优雅回退托盘气泡（停留 4500ms）。"""
+    def _xml_e(x: str) -> str:
+        return (x or "").replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace("'", "''")
+
+    line1 = _xml_e(title)
+    raw_msg = f"{subtitle} · {body}" if subtitle else (body or "")
+    line2 = _xml_e(raw_msg)
+    # 若安装包注册了专属 AUMID 则优先使用，否则借用系统自带已注册 PowerShell AUMID 防止被 Win10/11 静默丢弃
+    aumid = (
+        os.environ.get("SIWX_WIN_AUMID", "").strip()
+        or r"{1AC14E77-02E7-4E5D-B744-2EB1AE5198B7}\WindowsPowerShell\v1.0\powershell.exe"
+    ).replace("'", "''")
+    audio_xml = "" if sound else "<audio silent=\"true\"/>"
+    ps_toast = (
+        "[Windows.UI.Notifications.ToastNotificationManager, Windows.UI.Notifications, ContentType = WindowsRuntime] | Out-Null;"
+        "[Windows.Data.Xml.Dom.XmlDocument, Windows.Data.Xml.Dom.XmlDocument, ContentType = WindowsRuntime] | Out-Null;"
+        f"$xml = '<toast duration=\"short\"><visual><binding template=\"ToastText02\"><text id=\"1\">{line1}</text><text id=\"2\">{line2}</text></binding></visual>{audio_xml}</toast>';"
+        "$doc = New-Object Windows.Data.Xml.Dom.XmlDocument;"
+        "$doc.LoadXml($xml);"
+        "$toast = [Windows.UI.Notifications.ToastNotification]::new($doc);"
+        f"[Windows.UI.Notifications.ToastNotificationManager]::CreateToastNotifier('{aumid}').Show($toast);"
+    )
+    try:
+        r = subprocess.run(
+            ["powershell", "-NoProfile", "-WindowStyle", "Hidden", "-Command", ps_toast],
+            capture_output=True, text=True, encoding="utf-8", errors="replace",
+            timeout=8, **_no_window_kwargs(),
+        )
+        if r.returncode == 0:
+            return
+    except Exception:
+        pass
+
+    # WinRT Toast 不可用时回退系统托盘气泡（等待 4500ms 再销毁，确保用户看得到）
+    safe_t = (title or "Stories in WX").replace("'", "''")[:63]
+    safe_b = (raw_msg or "").replace("'", "''")[:250]
+    ps_balloon = (
+        "Add-Type -AssemblyName System.Windows.Forms;"
+        "$n=New-Object System.Windows.Forms.NotifyIcon;"
+        "$n.Icon=[System.Drawing.SystemIcons]::Information;"
+        "$n.Visible=$true;"
+        f"$n.ShowBalloonTip({_WIN_BALLOON_WAIT_MS},'{safe_t}','{safe_b}',[System.Windows.Forms.ToolTipIcon]::Info);"
+        f"Start-Sleep -Milliseconds {_WIN_BALLOON_WAIT_MS};"
+        "$n.Dispose()"
+    )
+    subprocess.run(
+        ["powershell", "-NoProfile", "-WindowStyle", "Hidden", "-Command", ps_balloon],
+        capture_output=True, text=True, encoding="utf-8", errors="replace",
+        timeout=10, **_no_window_kwargs(),
+    )
+
+
 def send_system_notification(title: str, subtitle: str, body: str, sound: bool = True) -> None:
-    """发送跨平台原生系统通知（macOS 通知中心 / Windows 10/11 原生 Toast）。"""
+    """发送跨平台原生系统通知（macOS 通知中心 / Windows 10/11 原生 Toast 与托盘气泡，后台异步执行）。"""
     def _send():
         sys_name = platform.system()
         try:
@@ -370,24 +582,7 @@ def send_system_notification(title: str, subtitle: str, body: str, sound: bool =
                 script = f'display notification "{b_esc}" with title "{t_esc}" subtitle "{s_esc}"{snd}'
                 subprocess.run(["osascript", "-e", script], capture_output=True, timeout=5)
             elif sys_name == "Windows":
-                def _xml_e(x: str) -> str:
-                    return (x or "").replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace("'", "''")
-                line1 = _xml_e(title)
-                line2 = _xml_e(f"{subtitle} · {body}" if subtitle else body)
-                ps = (
-                    "[Windows.UI.Notifications.ToastNotificationManager, Windows.UI.Notifications, ContentType = WindowsRuntime] | Out-Null;"
-                    "[Windows.Data.Xml.Dom.XmlDocument, Windows.Data.Xml.Dom.XmlDocument, ContentType = WindowsRuntime] | Out-Null;"
-                    f"$xml = '<toast duration=\"short\"><visual><binding template=\"ToastText02\"><text id=\"1\">{line1}</text><text id=\"2\">{line2}</text></binding></visual></toast>';"
-                    "$doc = New-Object Windows.Data.Xml.Dom.XmlDocument;"
-                    "$doc.LoadXml($xml);"
-                    "$toast = [Windows.UI.Notifications.ToastNotification]::new($doc);"
-                    "[Windows.UI.Notifications.ToastNotificationManager]::CreateToastNotifier('Stories in WX').Show($toast);"
-                )
-                subprocess.run(
-                    ["powershell", "-NoProfile", "-Command", ps],
-                    capture_output=True, timeout=8,
-                    **_no_window_kwargs(),
-                )
+                _send_windows_notification(title, subtitle, body, sound=sound)
         except Exception as e:
             _slog.detailed("alerts", f"发送系统通知失败: {e}")
 
@@ -470,7 +665,7 @@ def scan_updated_shards(
     max_seen_ts = wm
 
     for db in target_dbs:
-        with closing(sqlite3.connect(f"file:{db}?mode=ro", uri=True)) as conn:
+        with closing(_open_ro_db(db)) as conn:
             try:
                 tables = [
                     r[0] for r in conn.execute(
@@ -588,7 +783,7 @@ def scan_updated_shards(
     # 持久化去重写入 SQLite
     newly_triggered: list[dict[str, Any]] = []
     with _LOCK:
-        with closing(sqlite3.connect(_events_db_path(account))) as wconn:
+        with closing(_open_rw_db(_events_db_path(account))) as wconn:
             _init_events_db(wconn)
             for ev in candidates:
                 cur = wconn.execute(
@@ -648,7 +843,7 @@ def list_events(account: str, limit: int = 80) -> dict[str, Any]:
     today_rp = 0
     today_kw = 0
 
-    with closing(sqlite3.connect(f"file:{p}?mode=ro", uri=True)) as conn:
+    with closing(_open_ro_db(p)) as conn:
         try:
             row_cnt = conn.execute(
                 """SELECT
@@ -699,7 +894,7 @@ def clear_events(account: str) -> int:
     if not p.is_file():
         return 0
     with _LOCK:
-        with closing(sqlite3.connect(p)) as conn:
+        with closing(_open_rw_db(p)) as conn:
             cur = conn.execute("DELETE FROM alert_events")
             deleted = int(cur.rowcount or 0)
             conn.commit()

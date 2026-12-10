@@ -12,18 +12,27 @@
 from __future__ import annotations
 
 import json
+import platform
 import re
 import ssl
 import subprocess
+import threading
 import time
 import urllib.error
 import urllib.request
+from collections import deque
 from typing import Any, Iterator
 from urllib.parse import urlsplit
 
 from siwx.ai_providers import build_cli_env
 
 _DEFAULT_TIMEOUT = 180
+
+
+def _no_window_kwargs() -> dict[str, Any]:
+    if platform.system() == "Windows":
+        return {"creationflags": getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000)}
+    return {}
 
 
 def _join_api_url(base_url: str, endpoint: str, default_prefix: str = "/v1") -> str:
@@ -516,7 +525,26 @@ def _stream_local_cli(
         errors="replace",
         env=env,
         bufsize=1,
+        **_no_window_kwargs(),
     )
+
+    # 独立守护线程持续排空 stderr，防止子进程输出较多诊断信息写满管道缓冲区导致死锁
+    stderr_lines: deque[str] = deque(maxlen=64)
+
+    def _drain_stderr() -> None:
+        if proc.stderr is None:
+            return
+        try:
+            for err_ln in proc.stderr:
+                stderr_lines.append(err_ln)
+        except Exception:
+            pass
+
+    stderr_thread = threading.Thread(
+        target=_drain_stderr, name="siwx-ai-cli-stderr", daemon=True
+    )
+    stderr_thread.start()
+
     try:
         assert proc.stdin is not None and proc.stdout is not None
         proc.stdin.write(prompt_text)
@@ -546,8 +574,9 @@ def _stream_local_cli(
                 yield line + "\n"
 
         rc = proc.wait(timeout=15)
+        stderr_thread.join(timeout=2.0)
         if rc != 0 and not state.get("streamed") and not plain_lines:
-            stderr_txt = (proc.stderr.read() if proc.stderr else "").strip()
+            stderr_txt = "".join(stderr_lines).strip()
             raise RuntimeError(f"{engine['name']} 执行失败 (退出码 {rc})：{stderr_txt[:360] or '请检查该 CLI 是否已登录'}")
     finally:
         if proc.poll() is None:
@@ -559,6 +588,13 @@ def _stream_local_cli(
                     proc.kill()
                 except Exception:
                     pass
+        for s in (proc.stdin, proc.stdout, proc.stderr):
+            if s is not None:
+                try:
+                    s.close()
+                except Exception:
+                    pass
+        stderr_thread.join(timeout=1.0)
 
 
 def stream_completion(

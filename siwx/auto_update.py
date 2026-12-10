@@ -27,7 +27,9 @@ import sys
 import tempfile
 import threading
 import time
-from pathlib import Path
+import zipfile
+from pathlib import Path, PurePosixPath
+from urllib.parse import urlsplit
 
 from siwx import logger as log
 from siwx import paths
@@ -206,12 +208,92 @@ def has_update() -> tuple[bool, dict | None, str]:
     return newer, remote, cur
 
 
+_CREATE_BREAKAWAY_FROM_JOB = 0x01000000
+_DETACHED_PROCESS = 0x00000008
+
+
+def _no_window_kwargs() -> dict:
+    if platform.system() == "Windows":
+        return {"creationflags": getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000)}
+    return {}
+
+
+def _popen_detached(cmd: list[str], *, cwd: str) -> subprocess.Popen:
+    """拉起独立于父 Job Object 的外部更新进程（Windows 优先 breakaway，失败回退无黑窗）。"""
+    if platform.system() == "Windows":
+        breakaway_flags = _CREATE_BREAKAWAY_FROM_JOB | _DETACHED_PROCESS
+        try:
+            return subprocess.Popen(cmd, cwd=cwd, creationflags=breakaway_flags)
+        except OSError:
+            pass
+    return subprocess.Popen(cmd, cwd=cwd, **_no_window_kwargs())
+
+
+def _is_windows_setup_asset(name_or_url: str) -> bool:
+    low = (name_or_url or "").lower()
+    return low.endswith("-setup.exe") or low.endswith("_setup.exe") or low.endswith("/setup.exe")
+
+
+def _is_windows_zip_asset(name_or_url: str) -> bool:
+    return (name_or_url or "").lower().endswith(".zip")
+
+
+def _detect_windows_install_mode(running: Path | None = None) -> str:
+    """识别当前 Windows 运行形态：setup（Inno 安装版）/ onedir（便携目录版）/ onefile（旧单文件）。"""
+    exe = (running or Path(sys.executable)).resolve()
+    parent = exe.parent
+    roots = [parent]
+    if parent.name.lower() == "siwx-backend" and parent.parent != parent:
+        roots.append(parent.parent)
+    for root in roots:
+        try:
+            if any(root.glob("unins*.exe")):
+                return "setup"
+        except OSError:
+            pass
+    if parent.name.lower() == "siwx-backend" or (parent / "_internal").is_dir():
+        return "onedir"
+    return "onefile"
+
+
+def _select_windows_asset_url(remote: dict, install_mode: str | None = None) -> str:
+    """按当前安装形态与 version.json 提供的资产键，择优选取合法 Windows 下载地址。"""
+    assets = remote.get("assets") or {}
+    if not isinstance(assets, dict):
+        return ""
+    mode = install_mode or _detect_windows_install_mode()
+    if mode == "setup":
+        key_order = ("windows_setup", "windows", "windows_portable")
+    elif mode == "onedir":
+        key_order = ("windows_portable", "windows_setup", "windows")
+    else:
+        key_order = ("windows", "windows_setup", "windows_portable")
+    for k in key_order:
+        u = str(assets.get(k) or "").strip()
+        if u and _manifest_url_allowed(u):
+            return u
+    return ""
+
+
 def _asset_name(remote: dict, plat: str) -> str:
-    """指定平台的产物文件名（与 _get_asset_sha、SHA256SUMS.txt 保持一致）。"""
+    """指定平台的产物文件名（与 _get_asset_sha、SHA256SUMS.txt、release.yml 保持一致）。"""
     ver = remote.get("version", "")
     if plat == "macos":
+        primary = str((remote.get("assets") or {}).get("macos_dmg") or "").strip()
+        if primary and _manifest_url_allowed(primary):
+            nm = PurePosixPath(urlsplit(primary).path).name
+            if nm:
+                return nm
         return f"stories-in-wx-v{ver}-macos.dmg"
-    return f"stories-in-wx-v{ver}-windows-x64.exe"
+    primary = _select_windows_asset_url(remote)
+    if primary:
+        nm = PurePosixPath(urlsplit(primary).path).name
+        if nm:
+            return nm
+    mode = _detect_windows_install_mode()
+    if mode == "onedir":
+        return f"StoriesInWX-v{ver}-windows-x64-portable.zip"
+    return f"StoriesInWX-v{ver}-windows-x64-setup.exe"
 
 
 def _asset_urls(remote: dict, plat: str) -> list:
@@ -219,10 +301,14 @@ def _asset_urls(remote: dict, plat: str) -> list:
     Release 直链兜底在后。"""
     ver = remote.get("version", "")
     urls = []
-    key = "macos_dmg" if plat == "macos" else "windows"
-    primary = (remote.get("assets") or {}).get(key, "")
-    if primary and _manifest_url_allowed(primary):
-        urls.append(primary)
+    if plat == "macos":
+        primary = str((remote.get("assets") or {}).get("macos_dmg") or "").strip()
+        if primary and _manifest_url_allowed(primary):
+            urls.append(primary)
+    else:
+        primary = _select_windows_asset_url(remote)
+        if primary:
+            urls.append(primary)
     fallback = (f"https://github.com/{GITHUB_REPO}/releases/download/"
                 f"v{ver}/{_asset_name(remote, plat)}")
     if fallback not in urls:
@@ -290,6 +376,24 @@ def _verify_sha256(file_path: Path, expected_sha: str) -> bool:
         return False
 
 
+_SHA_LINE_RE = re.compile(r"^\s*([0-9a-fA-F]{64})\s+\*?(.+?)\s*$")
+
+
+def _parse_sha256sums_for(text: str, asset_name: str) -> str:
+    """从 SHA256SUMS.txt 文本按 `<hex>  *?<name>` 精确匹配目标文件名（区分大小写）。"""
+    if not text or not asset_name:
+        return ""
+    for line in text.splitlines():
+        m = _SHA_LINE_RE.match(line)
+        if not m:
+            continue
+        digest, raw_name = m.group(1), m.group(2)
+        fname = PurePosixPath(raw_name.replace("\\", "/")).name
+        if fname == asset_name:
+            return digest.lower()
+    return ""
+
+
 def _get_asset_sha(remote: dict, platform_key: str) -> str:
     """从远程 version.json 获取指定平台产物的 SHA-256。
 
@@ -305,9 +409,8 @@ def _get_asset_sha(remote: dict, platform_key: str) -> str:
         import urllib.request
         req = urllib.request.Request(sha_url, headers={"User-Agent": "stories-in-wx"})
         with urllib.request.urlopen(req, timeout=30) as r:
-            for line in r.read().decode("utf-8").splitlines():
-                if asset_name in line:
-                    return line.split()[0]
+            body = r.read().decode("utf-8", errors="replace")
+        return _parse_sha256sums_for(body, asset_name)
     except Exception as e:
         # sha 拉取失败会让 run_update 拒绝安装（fail-closed），必须留痕
         log.warn("update", f"[sha] SHA-256 清单拉取失败: {type(e).__name__}: {e}")
@@ -410,13 +513,126 @@ def _install_copy(src: Path, dst: Path, expected_sha: str = "") -> None:
         raise
 
 
+def _run_windows_setup_installer(setup_exe: Path, ver: str) -> dict:
+    """以 Inno Setup 静默参数执行安装包更新并退出当前旧进程释放文件锁。"""
+    cmd = [
+        str(setup_exe),
+        "/VERYSILENT",
+        "/SUPPRESSMSGBOXES",
+        "/NORESTART",
+        "/SP-",
+    ]
+    try:
+        _popen_detached(cmd, cwd=str(setup_exe.parent))
+    except Exception as e:
+        log.warn("update", f"[install] 启动安装包失败: {type(e).__name__}: {e}")
+        return {"ok": False, "message": f"启动安装程序失败: {e}"}
+    _schedule_exit()
+    return {"ok": True, "message": f"正在静默安装 v{ver}，完成后将自动重启"}
+
+
+def _safe_extract_zip(zip_path: Path, dest_dir: Path) -> None:
+    """安全解压 ZIP 到目标目录，严格拦截路径穿越（ZipSlip）。"""
+    dest_root = dest_dir.resolve()
+    with zipfile.ZipFile(zip_path, "r") as zf:
+        for info in zf.infolist():
+            name = info.filename
+            if not name or name.startswith(("/", "\\")):
+                raise RuntimeError(f"压缩包内存在非法路径: {name}")
+            target = (dest_root / name).resolve()
+            if not validate.within(target, dest_root):
+                raise RuntimeError(f"压缩包路径越界，已拒绝解压: {name}")
+            if info.is_dir():
+                target.mkdir(parents=True, exist_ok=True)
+            else:
+                target.parent.mkdir(parents=True, exist_ok=True)
+                with zf.open(info, "r") as src, open(target, "wb") as dst:
+                    shutil.copyfileobj(src, dst)
+
+
+def _install_windows_portable_zip(zip_path: Path, ver: str) -> dict:
+    """安装 Windows 便携目录版 ZIP：安全解压并拉起独立更新脚本关闭同目录旧壳/等后端退出后换血重启。"""
+    running = Path(sys.executable).resolve()
+    install_root = (
+        running.parent.parent
+        if running.parent.name.lower() == "siwx-backend" and running.parent.parent != running.parent
+        else running.parent
+    )
+    stage_parent = Path(tempfile.mkdtemp(prefix=f"siwx_zip_v{ver}_"))
+    try:
+        _safe_extract_zip(zip_path, stage_parent)
+        entries = [p for p in stage_parent.iterdir() if not p.name.startswith(".")]
+        src_root = entries[0] if (len(entries) == 1 and entries[0].is_dir()) else stage_parent
+    except Exception as e:
+        shutil.rmtree(stage_parent, ignore_errors=True)
+        log.warn("update", f"[install] 便携包解压失败: {type(e).__name__}: {e}")
+        return {"ok": False, "message": f"更新包解压失败: {e}"}
+
+    # 优先重启原生壳 StoriesInWX.exe，否则回退启动后端 exe（带 --wait-pid）
+    if (src_root / "StoriesInWX.exe").is_file():
+        launch_exe = install_root / "StoriesInWX.exe"
+        launch_args = ""
+    elif (src_root / "siwx-backend" / "siwx-backend.exe").is_file():
+        launch_exe = install_root / "siwx-backend" / "siwx-backend.exe"
+        launch_args = f"--wait-pid {os.getpid()} serve"
+    else:
+        launch_exe = install_root / running.name
+        launch_args = f"--wait-pid {os.getpid()} serve"
+
+    pid = os.getpid()
+    esc = lambda p: str(p).replace("'", "''")
+    root_esc = esc(install_root)
+    ps_script = (
+        f"$pidToWait = {pid}; "
+        f"$installRoot = '{root_esc}'; "
+        "$shellExe = [System.IO.Path]::GetFullPath((Join-Path $installRoot 'StoriesInWX.exe')); "
+        "for ($i = 0; $i -lt 60; $i++) { "
+        "  if (-not (Get-Process -Id $pidToWait -ErrorAction SilentlyContinue)) { break } "
+        "  Start-Sleep -Milliseconds 250 "
+        "}; "
+        "$shells = @(Get-Process -Name 'StoriesInWX' -ErrorAction SilentlyContinue | Where-Object { "
+        "  try { $_.Path -and ([System.IO.Path]::GetFullPath($_.Path).Equals($shellExe, [System.StringComparison]::OrdinalIgnoreCase)) } catch { $false } "
+        "}); "
+        "foreach ($p in $shells) { try { $null = $p.CloseMainWindow() } catch {} }; "
+        "for ($j = 0; $j -lt 24; $j++) { "
+        "  $alive = @($shells | Where-Object { -not $_.HasExited }); "
+        "  if ($alive.Count -eq 0) { break } "
+        "  Start-Sleep -Milliseconds 250 "
+        "}; "
+        "foreach ($p in $shells) { if (-not $p.HasExited) { try { Stop-Process -Id $p.Id -Force -ErrorAction SilentlyContinue } catch {} } }; "
+        "Start-Sleep -Milliseconds 200; "
+        f"Copy-Item -Path '{esc(src_root)}\\*' "
+        f"-Destination '{root_esc}' -Recurse -Force; "
+        f"Remove-Item -Path '{esc(stage_parent)}' -Recurse -Force -ErrorAction SilentlyContinue; "
+        f"Start-Process -FilePath '{esc(launch_exe)}'"
+        + (f" -ArgumentList '{launch_args}'" if launch_args else "")
+    )
+    try:
+        _popen_detached(
+            ["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", ps_script],
+            cwd=str(install_root),
+        )
+    except Exception as e:
+        shutil.rmtree(stage_parent, ignore_errors=True)
+        log.warn("update", f"[install] 拉起便携版替换脚本失败: {type(e).__name__}: {e}")
+        return {"ok": False, "message": f"启动目录更新脚本失败: {e}"}
+    _schedule_exit()
+    return {"ok": True, "message": f"已准备更新到 v{ver}，新版即将自动替换并重启"}
+
+
 def _replace_windows_exe(new_exe: Path, ver: str, expected_sha: str = "") -> dict:
-    """安装 Windows 更新：跨盘安全、支持带版本号的文件名、失败可回滚。
+    """安装 Windows 更新：兼容 Inno Setup 安装包、onedir 便携 ZIP 与单文件 exe。
 
     不做 taskkill——通配符 stories-in-wx* 会匹配到当前进程自己，更新线程
     会连同旧进程一起被杀，用户连错误提示都收不到。运行中的 exe 在 Windows
-    上允许改名（不允许覆盖/删除），「改名旧文件 → 落新文件」即可平滑换血。
+    上允许改名（不允许覆盖/删除），「改名旧文件 → 落新文件」即可平滑换血；
+    拉起新版时传入 `--wait-pid <old_pid>` 防止新进程秒启撞上单实例锁。
     """
+    if _is_windows_setup_asset(new_exe.name):
+        return _run_windows_setup_installer(new_exe, ver)
+    if _is_windows_zip_asset(new_exe.name):
+        return _install_windows_portable_zip(new_exe, ver)
+
     app_dir = paths.app_root()
     running = Path(sys.executable).resolve()
     cur = current_version()
@@ -446,7 +662,12 @@ def _replace_windows_exe(new_exe: Path, ver: str, expected_sha: str = "") -> dic
         return {"ok": False, "message": f"替换失败: {e}"}
 
     try:
-        subprocess.Popen([str(target), "serve"], cwd=str(app_dir))
+        # 传入当前进程 PID，让新版启动后先等待旧进程完全退出，杜绝单实例探测竞态双双退出
+        subprocess.Popen(
+            [str(target), "--wait-pid", str(os.getpid()), "serve"],
+            cwd=str(app_dir),
+            **_no_window_kwargs(),
+        )
     except Exception as e:
         # 新文件已就位，但拉起失败：不退出旧进程，让用户手动启动
         log.warn("update", f"[install] 新版拉起失败，需手动启动: {e}")

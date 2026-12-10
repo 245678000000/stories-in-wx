@@ -1,20 +1,22 @@
-"""电影级七幕年度报告深度分析引擎（Wrapped）。
+"""电影级八幕年度报告深度分析引擎（Wrapped）。
 
 一次只读遍历目标年份的消息分片，带文件签名落盘缓存（<account>/.siwx_wrapped_<year>.json），
 首次约 1~2 秒，后续毫秒级秒开；同时保证 100% 纯本地计算，不上传任何明文。
 
-产出七幕完整数据：
+产出八幕完整数据：
   1. overview           年度序章（发出/收到、活跃天、连聊、最疯的一天、首尾消息）
   2. schedule           昼夜电台（7×24 矩阵、时段人格、守夜人、最安静一小时）
   3. typing             敲字键盘 & 磁带留言机（字数名著隐喻、键盘键帽敲击热力、语音/通话统计）
   4. airline            关系航线登机牌（头等舱年度搭子、Top10 航线、谁先开口、回复速度 P50/P90）
-  5. monthly_companions 十二个月陪伴墙（每月主演与四维评分）
-  6. dictionary         年度口头禅词典（Top 32 词目 + 真实聊天原话书证）
-  7. emoji_universe     表情宇宙（146 个微信小黄脸 + Unicode Emoji + 斗图时段 + 沉睡回温）
+  5. social_changes     相逢与告别（新增好友/最能聊新友、新增群聊/最热新群、我删的好友、删了我的好友）
+  6. monthly_companions 十二个月陪伴墙（每月主演与四维评分）
+  7. dictionary         年度口头禅词典（Top 32 词目 + 真实聊天原话书证）
+  8. emoji_universe     表情宇宙（146 个微信小黄脸 + Unicode Emoji + 斗图时段 + 沉睡回温）
 """
 from __future__ import annotations
 
 import calendar
+import contextlib
 import datetime as _dt
 import hashlib
 import json
@@ -28,11 +30,13 @@ from pathlib import Path
 from typing import Any
 
 from siwx import api_chat as _chat
+from siwx import contacts as _contacts
 from siwx import logger as log
+from siwx import paths as _paths
 from siwx import stats as _stats
 from siwx import wx_faces as _wx_faces
 
-_WRAPPED_VERSION = 2
+_WRAPPED_VERSION = 3
 _SOFT_CACHE_TTL_SEC = 300.0
 _LOCK = threading.Lock()
 _MEM_CACHE: dict[tuple[str, int], tuple[Any, float, dict]] = {}
@@ -43,6 +47,28 @@ _WX_FACE_VALID = frozenset(n[1:-1] for n in _wx_faces.NAMES)
 _CALL_DUR_RE = re.compile(r"(?:通话时长|时长)\s*(\d{1,2}):(\d{2})(?::(\d{2}))?")
 _VOICE_DUR_RE = re.compile(r'voicelength="(\d+)"', re.I)
 _SENDER_PREFIX_RE = re.compile(r"^([a-zA-Z0-9_\-]+):\n")
+
+# 社交关系变迁系统提示正则（匹配解压后的微信 4.x local_type=10000/10002 系统消息）
+_NEW_FRIEND_SYS_RE = re.compile(
+    r"(现在可以开始聊天了|通过了你的朋友验证|你已添加了|以上是打招呼的消息|以上是打招呼的内容|"
+    r"已添加你为朋友|You have added|I've accepted your friend request)",
+    re.I,
+)
+_ME_CREATE_GROUP_RE = re.compile(r"(你创建了群聊|You created the group chat)", re.I)
+_ME_JOIN_GROUP_RE = re.compile(
+    r"(邀请你加入了群聊|你通过扫描.+?(?:加入群聊|加入了群聊)|你通过.+?加入群聊|"
+    r"你已加入群聊|invited you to the group chat|joined the group chat via)",
+    re.I,
+)
+_ME_INVITE_GROUP_RE = re.compile(r"(你邀请.+?加入了群聊|You invited .+? to the group chat)", re.I)
+_PEER_DEL_SYS_RE = re.compile(
+    r"(开启了朋友验证|你还不是他[（(]她[）)]朋友|sent a friend verification)",
+    re.I,
+)
+_PEER_BLK_SYS_RE = re.compile(
+    r"(被对方拒收|对方拒收了|rejected by the receiver)",
+    re.I,
+)
 
 # 匹配常见 Unicode Emoji（过滤普通数字与标点）
 _UNICODE_EMOJI_RE = re.compile(
@@ -156,10 +182,500 @@ def _time_persona(peak_hour: int, late_ratio: float, night_ratio: float) -> dict
     }
 
 
+def _fmt_md(ts: int) -> str:
+    """将时间戳格式化为中文「MM月DD日」（避开 Windows strftime 汉字编码报错）。"""
+    if not ts or ts <= 0:
+        return ""
+    lt = time.localtime(int(ts))
+    return f"{lt.tm_mon:02d}月{lt.tm_mday:02d}日"
+
+
 def _fmt_md_hm(ts: int) -> str:
     """将时间戳格式化为中文「MM月DD日 HH:MM」（避开 Windows Python 3.10/3.11 strftime 汉字编码报错）。"""
-    lt = time.localtime(ts)
+    if not ts or ts <= 0:
+        return ""
+    lt = time.localtime(int(ts))
     return f"{lt.tm_mon:02d}月{lt.tm_mday:02d}日 {lt.tm_hour:02d}:{lt.tm_min:02d}"
+
+
+def _read_contact_roles(acc: Path, owners: set[str]) -> tuple[set[str], set[str], dict[str, int]]:
+    """只读扫描 contact.db，返回 (当前好友集合, 曾经好友/非现好友候选集合, delete_flag 映射)。"""
+    cur_friends: set[str] = set()
+    former_candidates: set[str] = set()
+    del_flags: dict[str, int] = {}
+    cdb = acc / "contact" / "contact.db"
+    if not cdb.is_file():
+        return cur_friends, former_candidates, del_flags
+    try:
+        with contextlib.closing(sqlite3.connect(f"file:{cdb}?mode=ro", uri=True)) as conn:
+            cols = {r[1] for r in conn.execute("PRAGMA table_info(contact)")}
+            if "username" not in cols:
+                return cur_friends, former_candidates, del_flags
+            has_meta = {"local_type", "delete_flag", "flag"}.issubset(cols)
+            has_vf = "verify_flag" in cols
+            if has_meta:
+                vf_expr = "verify_flag" if has_vf else "0"
+                sql = f"SELECT username, local_type, flag, delete_flag, {vf_expr} FROM contact"
+                for raw_un, lt, flg, df, vf in conn.execute(sql):
+                    un = str(raw_un or "").strip()
+                    if (
+                        not un
+                        or un.endswith("@chatroom")
+                        or un.endswith("@im.chatroom")
+                        or un.startswith("gh_")
+                        or un in _contacts._SYSTEM_ACCOUNTS
+                        or un in owners
+                    ):
+                        continue
+                    lt_i, flg_i, df_i, vf_i = int(lt or 0), int(flg or 0), int(df or 0), int(vf or 0)
+                    if vf_i != 0:
+                        continue
+                    is_black = bool(flg_i & 8)
+                    if is_black:
+                        continue
+                    del_flags[un] = df_i
+                    if lt_i in (1, 5) and df_i == 0:
+                        cur_friends.add(un)
+                    else:
+                        former_candidates.add(un)
+            else:
+                # 兼容极简 contact 表结构（如部分轻量测试库）
+                for (raw_un,) in conn.execute("SELECT username FROM contact"):
+                    un = str(raw_un or "").strip()
+                    if (
+                        not un
+                        or un.endswith("@chatroom")
+                        or un.endswith("@im.chatroom")
+                        or un.startswith("gh_")
+                        or un in _contacts._SYSTEM_ACCOUNTS
+                        or un in owners
+                    ):
+                        continue
+                    cur_friends.add(un)
+    except sqlite3.Error:
+        pass
+    return cur_friends, former_candidates, del_flags
+
+
+def _read_fmessage_year(acc: Path, t_start: int, t_end: int, owners: set[str]) -> dict[str, int]:
+    """从 general/general.db 的 FMessageTable 提取当年好友验证记录（返回 wxid -> 最早时间戳）。"""
+    out: dict[str, int] = {}
+    gdb = acc / "general" / "general.db"
+    if not gdb.is_file():
+        return out
+    try:
+        with contextlib.closing(sqlite3.connect(f"file:{gdb}?mode=ro", uri=True)) as conn:
+            tbl = conn.execute(
+                "SELECT 1 FROM sqlite_master WHERE type='table' AND name='FMessageTable' LIMIT 1"
+            ).fetchone()
+            if not tbl:
+                return out
+            for raw_un, raw_ts in conn.execute("SELECT user_name_, timestamp_ FROM FMessageTable"):
+                if not raw_un or not raw_ts:
+                    continue
+                ts_val = int(raw_ts)
+                if ts_val > 10**12:
+                    ts_val //= 1000
+                if not (t_start <= ts_val < t_end):
+                    continue
+                un = str(raw_un).strip()
+                if (
+                    not un
+                    or un.endswith("@chatroom")
+                    or un.endswith("@im.chatroom")
+                    or un.startswith("gh_")
+                    or un in _contacts._SYSTEM_ACCOUNTS
+                    or un in owners
+                ):
+                    continue
+                prev = out.get(un)
+                if prev is None or ts_val < prev:
+                    out[un] = ts_val
+    except sqlite3.Error:
+        pass
+    return out
+
+
+def _read_watch_events_if_local(acc: Path, account: str, t_start: int, t_end: int) -> tuple[dict[str, int], dict[str, int], dict[str, tuple[int, str]]]:
+    """仅当 acc 位于当前有效数据目录下时读取 watch_history 当年增删与被删事件，避免隔离单测串库。"""
+    added: dict[str, int] = {}
+    removed: dict[str, int] = {}
+    peer_ev: dict[str, tuple[int, str]] = {}
+    try:
+        data_root = _paths.data_dir().resolve()
+        if data_root not in acc.resolve().parents:
+            return added, removed, peer_ev
+        from siwx import watch_history as _wh
+        res = _wh.list_contact_events(account, limit=500)
+        events = res.get("items") if isinstance(res, dict) else (res or [])
+        for ev in events:
+            if not isinstance(ev, dict):
+                continue
+            ts_val = int(ev.get("ts") or 0)
+            if not (t_start <= ts_val < t_end):
+                continue
+            un = str(ev.get("username") or "").strip()
+            if not un or un.endswith("@chatroom") or un.endswith("@im.chatroom") or un.startswith("gh_"):
+                continue
+            kind = str(ev.get("kind") or ev.get("event_type") or "")
+            if kind in ("added", "friend_added"):
+                if un not in added or ts_val < added[un]:
+                    added[un] = ts_val
+            elif kind in ("removed", "friend_removed"):
+                if un not in removed or ts_val > removed[un]:
+                    removed[un] = ts_val
+            elif kind == "peer_deleted_me":
+                if un not in peer_ev or ts_val > peer_ev[un][0]:
+                    peer_ev[un] = (ts_val, "deleted")
+            elif kind == "peer_blocked_me":
+                if un not in peer_ev or ts_val > peer_ev[un][0]:
+                    peer_ev[un] = (ts_val, "blocked")
+    except Exception:
+        pass
+    return added, removed, peer_ev
+
+
+def _build_social_changes(
+    acc: Path,
+    account: str,
+    year: int,
+    t_start: int,
+    t_end: int,
+    by_shard: dict[Path, list[str]],
+    owners: set[str],
+    dname_fn,
+    dm_sent: Counter,
+    dm_recv: Counter,
+    dm_days: dict[str, set[str]],
+    group_total: Counter,
+    group_me: Counter,
+    dm_add_sys_ts: dict[str, int],
+    dm_peer_del_ts: dict[str, int],
+    dm_peer_blk_ts: dict[str, int],
+    grp_create_ts: dict[str, int],
+    grp_join_ts: dict[str, int],
+    grp_invite_ts: dict[str, int],
+) -> dict[str, Any]:
+    """汇总年度社交版图变迁（新增好友、新增群聊、我删的好友、删了我的好友）。"""
+    cur_friends, former_candidates, del_flags = _read_contact_roles(acc, owners)
+    fmsg_year = _read_fmessage_year(acc, t_start, t_end, owners)
+    wh_added, wh_removed, wh_peer = _read_watch_events_if_local(acc, account, t_start, t_end)
+
+    # 倒排索引：Msg_<md5> -> [分片 Path]（仅排除 biz_message）
+    table_to_dbs: dict[str, list[Path]] = defaultdict(list)
+    for db, tables in by_shard.items():
+        if db.name.startswith("biz_message"):
+            continue
+        for t in tables:
+            table_to_dbs[t].append(db)
+
+    def _tbl_of(chat: str) -> str:
+        return "Msg_" + hashlib.md5(chat.encode("utf-8")).hexdigest()
+
+    # 1) 汇总当年新增好友候选（仅纳入明确信号：私聊加好友提示 / 已通过的 FMessageTable / watch added）
+    add_candidates: dict[str, int] = {}
+    for u, ts in dm_add_sys_ts.items():
+        if u not in owners and u not in _contacts._SYSTEM_ACCOUNTS:
+            add_candidates[u] = ts
+    for u, ts in fmsg_year.items():
+        if u in cur_friends or (_tbl_of(u) in table_to_dbs):
+            prev = add_candidates.get(u)
+            if prev is None or ts < prev:
+                add_candidates[u] = ts
+    for u, ts in wh_added.items():
+        # 严格校验当前为正式好友（排除进群自动写入 contact 表的 local_type=3 纯群友）
+        if u in cur_friends:
+            prev = add_candidates.get(u)
+            if prev is None or ts < prev:
+                add_candidates[u] = ts
+
+    # 2) 批量按分片查询候选表是否早于 t_start 已有历史消息（区分纯新相识 vs 老友重逢，以及新建群 vs 老群拉人）
+    prior_check_chats: set[str] = set(add_candidates.keys()) | set(grp_invite_ts.keys())
+    former_with_tbl = {u for u in former_candidates if _tbl_of(u) in table_to_dbs}
+    peer_hit_users: set[str] = set(dm_peer_del_ts.keys()) | set(dm_peer_blk_ts.keys()) | set(wh_peer.keys())
+
+    # 按分片聚合需二次轻量查询的表，每个分片只开闭一次连接
+    prior_by_db: dict[Path, list[tuple[str, str]]] = defaultdict(list)
+    for ch in prior_check_chats:
+        tn = _tbl_of(ch)
+        for dbp in table_to_dbs.get(tn, ()):
+            prior_by_db[dbp].append((ch, tn))
+
+    former_by_db: dict[Path, list[tuple[str, str]]] = defaultdict(list)
+    for u in former_with_tbl:
+        tn = _tbl_of(u)
+        for dbp in table_to_dbs.get(tn, ()):
+            former_by_db[dbp].append((u, tn))
+
+    # 当年每个被删/被拒收好友的最新事件时间与类型
+    peer_event_map: dict[str, tuple[int, str]] = {}
+    for u in peer_hit_users:
+        d_ts = dm_peer_del_ts.get(u, 0)
+        b_ts = dm_peer_blk_ts.get(u, 0)
+        w_ts, w_kind = wh_peer.get(u, (0, ""))
+        if w_ts > max(d_ts, b_ts):
+            peer_event_map[u] = (w_ts, w_kind)
+        elif b_ts > d_ts:
+            peer_event_map[u] = (b_ts, "blocked")
+        elif d_ts > 0:
+            peer_event_map[u] = (d_ts, "deleted")
+
+    peer_by_db: dict[Path, list[tuple[str, str, int]]] = defaultdict(list)
+    for u, (ev_ts, _k) in peer_event_map.items():
+        tn = _tbl_of(u)
+        for dbp in table_to_dbs.get(tn, ()):
+            peer_by_db[dbp].append((u, tn, ev_ts))
+
+    has_prior_msg: set[str] = set()
+    former_last_ts: dict[str, int] = {}
+    former_total_cnt: dict[str, int] = {}
+    peer_recovered_ts: dict[str, int] = {}
+
+    all_need_dbs = set(prior_by_db.keys()) | set(former_by_db.keys()) | set(peer_by_db.keys())
+    for dbp in sorted(all_need_dbs):
+        try:
+            with contextlib.closing(sqlite3.connect(f"file:{dbp}?mode=ro", uri=True)) as conn:
+                # 2a) 检查是否早于 t_start 已有历史消息
+                for ch, tn in prior_by_db.get(dbp, ()):
+                    if ch in has_prior_msg:
+                        continue
+                    try:
+                        hit = conn.execute(
+                            f"SELECT 1 FROM [{tn}] WHERE create_time > 1000000000 AND create_time < ? LIMIT 1",
+                            (t_start,),
+                        ).fetchone()
+                        if hit:
+                            has_prior_msg.add(ch)
+                    except sqlite3.Error:
+                        continue
+
+                # 2b) 对非现好友（曾经的好友）统计全历史最后一条消息时间与条数
+                for u, tn in former_by_db.get(dbp, ()):
+                    try:
+                        row = conn.execute(
+                            f"SELECT COUNT(*), MAX(create_time) FROM [{tn}] WHERE create_time > 1000000000"
+                        ).fetchone()
+                        if row and row[0]:
+                            cnt_i = int(row[0] or 0)
+                            mx_i = int(row[1] or 0)
+                            former_total_cnt[u] = former_total_cnt.get(u, 0) + cnt_i
+                            if mx_i > former_last_ts.get(u, 0):
+                                former_last_ts[u] = mx_i
+                    except sqlite3.Error:
+                        continue
+
+                # 2c) 对当年被删/被拒收好友，检查事后是否重加或收到对方非系统回复
+                p_list = peer_by_db.get(dbp)
+                if p_list:
+                    oids: set[int] = set()
+                    try:
+                        for rid, un in conn.execute("SELECT rowid, user_name FROM Name2Id"):
+                            if un in owners:
+                                oids.add(int(rid))
+                    except sqlite3.Error:
+                        pass
+                    for u, tn, ev_ts in p_list:
+                        try:
+                            # 查事后是否有重加好友系统提示
+                            for ct, mc in conn.execute(
+                                f"SELECT create_time, message_content FROM [{tn}] "
+                                f"WHERE create_time > ? AND local_type IN (10000, 10002)",
+                                (ev_ts,),
+                            ):
+                                if mc and _NEW_FRIEND_SYS_RE.search(_chat._decode_content(mc)):
+                                    t_i = int(ct or 0)
+                                    if t_i > peer_recovered_ts.get(u, 0):
+                                        peer_recovered_ts[u] = t_i
+                            # 查事后是否有对方发来的非系统消息
+                            for ct, rsid, origin in conn.execute(
+                                f"SELECT create_time, real_sender_id, origin_source FROM [{tn}] "
+                                f"WHERE create_time > ? AND (local_type & 65535) NOT IN (10000, 10002) "
+                                f"ORDER BY create_time DESC LIMIT 40",
+                                (ev_ts,),
+                            ):
+                                is_self_row = (int(rsid or 0) in oids) or (int(origin or 0) == 1)
+                                if not is_self_row:
+                                    t_i = int(ct or 0)
+                                    if t_i > peer_recovered_ts.get(u, 0):
+                                        peer_recovered_ts[u] = t_i
+                                    break
+                        except sqlite3.Error:
+                            continue
+        except sqlite3.Error:
+            continue
+
+    # ── 组装 A：今年新增好友 & 新增好友最能聊榜 ──
+    truly_new_friends: dict[str, int] = {}
+    readded_friends: dict[str, int] = {}
+    for u, ts in add_candidates.items():
+        if u in has_prior_msg:
+            readded_friends[u] = ts
+        else:
+            truly_new_friends[u] = ts
+
+    nf_pool = truly_new_friends if truly_new_friends else add_candidates
+    nf_ranked = []
+    for u, met_ts in nf_pool.items():
+        tot = dm_sent[u] + dm_recv[u]
+        if tot <= 0:
+            continue
+        nf_ranked.append({
+            "wxid": u,
+            "name": dname_fn(u),
+            "total": tot,
+            "sent": dm_sent[u],
+            "recv": dm_recv[u],
+            "active_days": len(dm_days.get(u) or ()),
+            "met_date": _fmt_md(met_ts),
+            "met_ts": met_ts,
+            "still_friend": u in cur_friends,
+        })
+    nf_ranked.sort(key=lambda x: (-x["total"], -x["active_days"], x["met_ts"]))
+
+    new_friends_info = {
+        "count": len(truly_new_friends),
+        "readded_count": len(readded_friends),
+        "total_added": len(add_candidates),
+        "top_chat": nf_ranked[0] if nf_ranked else None,
+        "top_list": nf_ranked[:5],
+    }
+
+    # ── 组装 B：今年新增群聊 & 新增群聊最活跃榜 ──
+    new_groups_map: dict[str, tuple[int, str]] = {}  # chat -> (ts, "created"|"joined")
+    for g, ts in grp_join_ts.items():
+        new_groups_map[g] = (ts, "joined")
+    for g, ts in grp_create_ts.items():
+        prev = new_groups_map.get(g)
+        new_groups_map[g] = (min(ts, prev[0]) if prev else ts, "created")
+    for g, ts in grp_invite_ts.items():
+        if g in has_prior_msg:
+            continue
+        if g not in new_groups_map:
+            new_groups_map[g] = (ts, "created")
+
+    created_cnt = sum(1 for _, how in new_groups_map.values() if how == "created")
+    joined_cnt = len(new_groups_map) - created_cnt
+
+    ng_items = []
+    for g, (j_ts, how) in new_groups_map.items():
+        tot = group_total[g]
+        me_c = group_me[g]
+        if tot <= 0:
+            continue
+        ng_items.append({
+            "wxid": g,
+            "name": dname_fn(g),
+            "total": tot,
+            "me_count": me_c,
+            "joined_date": _fmt_md(j_ts),
+            "joined_ts": j_ts,
+            "how": how,
+        })
+    # 优先按「我发言最多」排序（与序章最热群聊口径一致），同票按群内总消息数排序
+    ng_by_me = sorted(ng_items, key=lambda x: (-(1 if x["me_count"] > 0 else 0), -x["me_count"], -x["total"], x["joined_ts"]))
+    ng_by_tot = sorted(ng_items, key=lambda x: (-x["total"], -x["me_count"], x["joined_ts"]))
+    top_ng = ng_by_me[0] if ng_by_me else None
+    most_lively_ng = None
+    if ng_by_tot and top_ng and ng_by_tot[0]["wxid"] != top_ng["wxid"] and ng_by_tot[0]["total"] > top_ng["total"]:
+        most_lively_ng = ng_by_tot[0]
+
+    new_groups_info = {
+        "count": len(new_groups_map),
+        "joined_count": joined_cnt,
+        "created_count": created_cnt,
+        "top_chat": top_ng,
+        "most_lively": most_lively_ng,
+        "top_list": ng_by_me[:5],
+    }
+
+    # ── 组装 C：今年对方删了我 / 拒收了我 ──
+    peer_items = []
+    for u, (ev_ts, kind) in peer_event_map.items():
+        rec_ts = peer_recovered_ts.get(u, 0)
+        recovered = rec_ts > ev_ts
+        peer_items.append({
+            "wxid": u,
+            "name": dname_fn(u),
+            "kind": kind,
+            "event_ts": ev_ts,
+            "event_date": _fmt_md_hm(ev_ts),
+            "recovered": recovered,
+            "recovered_ts": rec_ts if recovered else 0,
+            "recovered_date": _fmt_md(rec_ts) if recovered else "",
+            "year_msg_count": dm_sent[u] + dm_recv[u],
+            "still_in_friends": u in cur_friends,
+        })
+    peer_items.sort(key=lambda x: (1 if x["recovered"] else 0, -x["event_ts"]))
+    peer_active_cnt = sum(1 for x in peer_items if not x["recovered"])
+    peer_rec_cnt = len(peer_items) - peer_active_cnt
+
+    deleted_by_peer_info = {
+        "count": len(peer_items),
+        "active_count": peer_active_cnt,
+        "recovered_count": peer_rec_cnt,
+        "items": peer_items[:30],
+    }
+
+    # ── 组装 D：今年我删了多少好友 ──
+    # 排除当前已恢复为好友者，且排除纯「对方删了我」未恢复的误归类
+    peer_active_set = {x["wxid"] for x in peer_items if not x["recovered"]}
+    my_del_map: dict[str, dict[str, Any]] = {}
+
+    for u, r_ts in wh_removed.items():
+        if u in cur_friends or u in peer_active_set:
+            continue
+        # 仅采纳确有私聊记录或明确删除标记的移除事件（排除纯群友退群导致的快照消失）
+        cnt_u = (dm_sent[u] + dm_recv[u]) or former_total_cnt.get(u, 0)
+        if cnt_u <= 0 and del_flags.get(u, 0) == 0:
+            continue
+        my_del_map[u] = {
+            "wxid": u,
+            "name": dname_fn(u),
+            "date": _fmt_md(r_ts),
+            "ts": r_ts,
+            "msg_count": cnt_u,
+            "exact": True,
+        }
+
+    for u in former_with_tbl:
+        if u in my_del_map or u in cur_friends or u in peer_active_set:
+            continue
+        last_ts = former_last_ts.get(u, 0)
+        if not (t_start <= last_ts < t_end):
+            continue
+        # 需确有私聊记录或明确删除标记（避免误算纯群友）
+        cnt_all = former_total_cnt.get(u, 0)
+        if cnt_all <= 0 and del_flags.get(u, 0) == 0:
+            continue
+        my_del_map[u] = {
+            "wxid": u,
+            "name": dname_fn(u),
+            "date": _fmt_md(last_ts),
+            "ts": last_ts,
+            "msg_count": (dm_sent[u] + dm_recv[u]) or cnt_all,
+            "exact": False,
+        }
+
+    my_del_list = sorted(
+        my_del_map.values(),
+        key=lambda x: (0 if x["exact"] else 1, -x["msg_count"], -x["ts"]),
+    )
+    tracked_cnt = sum(1 for x in my_del_list if x["exact"])
+    inferred_cnt = len(my_del_list) - tracked_cnt
+
+    deleted_by_me_info = {
+        "count": len(my_del_list),
+        "tracked_count": tracked_cnt,
+        "inferred_count": inferred_cnt,
+        "items": my_del_list[:12],
+    }
+
+    return {
+        "new_friends": new_friends_info,
+        "new_groups": new_groups_info,
+        "deleted_by_me": deleted_by_me_info,
+        "deleted_by_peer": deleted_by_peer_info,
+    }
 
 
 def _fmt_dur_cn(sec: float) -> str:
@@ -367,6 +883,14 @@ def _compute_wrapped_raw(account: str, year: int) -> dict[str, Any]:
     # 为避免单条消息跨分片乱序，按会话收集私聊时间序列轻元组 (ts, is_me) 做回复速度与回合计算
     dm_timeline: dict[str, list[tuple[int, bool]]] = defaultdict(list)
 
+    # 社交关系变迁系统提示采集（在主循环中顺手解码 local_type=10000/10002，零额外全库扫描）
+    dm_add_sys_ts: dict[str, int] = {}
+    dm_peer_del_ts: dict[str, int] = {}
+    dm_peer_blk_ts: dict[str, int] = {}
+    grp_create_ts: dict[str, int] = {}
+    grp_join_ts: dict[str, int] = {}
+    grp_invite_ts: dict[str, int] = {}
+
     for db, tables in by_shard.items():
         if db.name.startswith("biz_message"):
             continue
@@ -381,10 +905,10 @@ def _compute_wrapped_raw(account: str, year: int) -> dict[str, Any]:
                     continue
                 is_group = chat.endswith("@chatroom") or chat.endswith("@im.chatroom")
                 try:
-                    # 仅对文本/语音/通话加载 message_content，图片/视频/表情/卡片直接跳过大 BLOB 与 zstd 解压
+                    # 仅对文本/语音/通话/系统提示加载 message_content，图片/视频/表情/卡片直接跳过大 BLOB 与 zstd 解压
                     cur = conn.execute(
                         f"SELECT local_type, create_time, origin_source, real_sender_id, "
-                        f"CASE WHEN (local_type & 65535) IN (1, 34, 50) THEN message_content ELSE NULL END "
+                        f"CASE WHEN (local_type & 65535) IN (1, 34, 50, 10000, 10002) THEN message_content ELSE NULL END "
                         f"FROM [{table}] WHERE create_time >= ? AND create_time < ?",
                         (t_start, t_end),
                     )
@@ -396,8 +920,35 @@ def _compute_wrapped_raw(account: str, year: int) -> dict[str, Any]:
                     if ts < t_start or ts >= t_end:
                         continue
                     base_t = int(ltype or 0) & 0xFFFF
-                    # 系统提示不计入主动聊天语料，但保留统计完整性
+                    # 系统提示不计入主动聊天语料，仅顺手提取新增好友、进群、被删/拒收事件
                     if base_t in (10000, 10002):
+                        if raw_content is not None:
+                            sys_txt = _chat._decode_content(raw_content)
+                            if sys_txt:
+                                if is_group:
+                                    if _ME_CREATE_GROUP_RE.search(sys_txt):
+                                        prev_t = grp_create_ts.get(chat)
+                                        if prev_t is None or ts < prev_t:
+                                            grp_create_ts[chat] = ts
+                                    elif _ME_JOIN_GROUP_RE.search(sys_txt):
+                                        prev_t = grp_join_ts.get(chat)
+                                        if prev_t is None or ts < prev_t:
+                                            grp_join_ts[chat] = ts
+                                    elif _ME_INVITE_GROUP_RE.search(sys_txt):
+                                        prev_t = grp_invite_ts.get(chat)
+                                        if prev_t is None or ts < prev_t:
+                                            grp_invite_ts[chat] = ts
+                                else:
+                                    if _NEW_FRIEND_SYS_RE.search(sys_txt):
+                                        prev_t = dm_add_sys_ts.get(chat)
+                                        if prev_t is None or ts < prev_t:
+                                            dm_add_sys_ts[chat] = ts
+                                    if _PEER_DEL_SYS_RE.search(sys_txt):
+                                        if ts > dm_peer_del_ts.get(chat, 0):
+                                            dm_peer_del_ts[chat] = ts
+                                    elif _PEER_BLK_SYS_RE.search(sys_txt):
+                                        if ts > dm_peer_blk_ts.get(chat, 0):
+                                            dm_peer_blk_ts[chat] = ts
                         continue
 
                     text = _chat._decode_content(raw_content) if raw_content is not None else ""
@@ -1071,6 +1622,30 @@ def _compute_wrapped_raw(account: str, year: int) -> dict[str, Any]:
         "top_sticker_partner": top_sticker_partner,
     }
 
+    # ── 组装第 5 幕：相逢与告别（年度社交版图变迁） ──
+    owners_all = set(self_ids) | ({my_base} if my_base else set()) | {account}
+    social_changes = _build_social_changes(
+        acc=acc,
+        account=account,
+        year=year,
+        t_start=t_start,
+        t_end=t_end,
+        by_shard=by_shard,
+        owners=owners_all,
+        dname_fn=_dname,
+        dm_sent=dm_sent,
+        dm_recv=dm_recv,
+        dm_days=dm_days,
+        group_total=group_total,
+        group_me=group_me,
+        dm_add_sys_ts=dm_add_sys_ts,
+        dm_peer_del_ts=dm_peer_del_ts,
+        dm_peer_blk_ts=dm_peer_blk_ts,
+        grp_create_ts=grp_create_ts,
+        grp_join_ts=grp_join_ts,
+        grp_invite_ts=grp_invite_ts,
+    )
+
     return {
         "version": _WRAPPED_VERSION,
         "year": year,
@@ -1078,6 +1653,7 @@ def _compute_wrapped_raw(account: str, year: int) -> dict[str, Any]:
         "schedule": schedule,
         "typing": typing,
         "airline": airline,
+        "social_changes": social_changes,
         "monthly_companions": monthly_companions,
         "dictionary": dictionary,
         "emoji_universe": emoji_universe,

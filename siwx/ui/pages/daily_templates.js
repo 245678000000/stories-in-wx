@@ -586,7 +586,7 @@ export function renderDailyTemplate(report, templateId) {
 
 /* ── 五套版式统一内联样式表（页内预览 / 离线 HTML / 后端 2x PNG 完全共用）── */
 export const REPORT_STYLES = `
-.dr-doc{font-family:-apple-system,"PingFang SC","Hiragino Sans GB","Microsoft YaHei",system-ui,sans-serif;color:#1b1e1c;line-height:1.72;box-sizing:border-box;text-align:left;-webkit-font-smoothing:antialiased;overflow-wrap:anywhere;word-break:break-word;}
+.dr-doc{font-family:-apple-system,"Segoe UI Variable Text","Segoe UI","PingFang SC","Hiragino Sans GB","Microsoft YaHei UI","Microsoft YaHei","Segoe UI Emoji",system-ui,sans-serif;color:#1b1e1c;line-height:1.72;box-sizing:border-box;text-align:left;-webkit-font-smoothing:antialiased;overflow-wrap:anywhere;word-break:break-word;}
 .dr-doc *{box-sizing:border-box;}
 .dr-doc h1,.dr-doc h2,.dr-doc h3,.dr-doc h4,.dr-doc p{margin:0;}
 .dr-doc a{color:#16684b;text-decoration:none;border-bottom:1px solid rgba(22,104,75,.28);}
@@ -704,13 +704,13 @@ export const REPORT_STYLES = `
 .wx-foot{background:#f7f7f7;padding:12px 16px;}
 
 /* 3. 晨报纸刊 (morning-paper · 410px) */
-.dr-tpl-paper{width:410px;max-width:100%;background:#f7f4ec;color:#211e18;border:1px solid #dfd7c6;border-radius:6px;overflow:hidden;font-family:Georgia,"Songti SC","Noto Serif SC","STSong",serif;}
+.dr-tpl-paper{width:410px;max-width:100%;background:#f7f4ec;color:#211e18;border:1px solid #dfd7c6;border-radius:6px;overflow:hidden;font-family:Georgia,"Source Han Serif SC","Noto Serif SC","Songti SC","STSong","FangSong","Microsoft YaHei UI","Microsoft YaHei",serif;}
 .pp-mast{padding:20px 24px 12px;text-align:center;}
 .pp-rule-double{border-top:3px double #2a251d;margin-bottom:9px;}
 .pp-rule-thin{border-top:1px solid #2a251d;margin-top:9px;}
-.pp-edition{display:flex;justify-content:space-between;font-size:11px;color:#6d6352;font-family:-apple-system,"PingFang SC",sans-serif;}
+.pp-edition{display:flex;justify-content:space-between;font-size:11px;color:#6d6352;font-family:-apple-system,"Segoe UI Variable Text","Segoe UI","PingFang SC","Microsoft YaHei UI","Microsoft YaHei",sans-serif;}
 .pp-name{font-size:23px;font-weight:900;letter-spacing:.08em;margin:9px 0 4px;color:#191611;}
-.pp-stats{font-size:11.5px;color:#625848;font-family:-apple-system,"PingFang SC",sans-serif;}
+.pp-stats{font-size:11.5px;color:#625848;font-family:-apple-system,"Segoe UI Variable Text","Segoe UI","PingFang SC","Microsoft YaHei UI","Microsoft YaHei",sans-serif;}
 .pp-body{padding:16px 24px 24px;display:flex;flex-direction:column;gap:20px;}
 .pp-lead h1{font-size:21px;line-height:1.36;font-weight:900;color:#181510;}
 .pp-deck{font-size:13.5px;line-height:1.82;color:#393329;margin-top:10px;}
@@ -718,14 +718,14 @@ export const REPORT_STYLES = `
 .pp-item{margin-bottom:14px;padding-bottom:12px;border-bottom:1px dashed #d3c9b4;}
 .pp-item:last-child{margin-bottom:0;padding-bottom:0;border-bottom:0;}
 .pp-item h3{font-size:15.5px;font-weight:800;color:#191611;line-height:1.45;}
-.pp-byline{font-size:11px;color:#786d5b;margin:4px 0 6px;font-family:-apple-system,"PingFang SC",sans-serif;}
+.pp-byline{font-size:11px;color:#786d5b;margin:4px 0 6px;font-family:-apple-system,"Segoe UI Variable Text","Segoe UI","PingFang SC","Microsoft YaHei UI","Microsoft YaHei",sans-serif;}
 .pp-item p{font-size:13.5px;line-height:1.76;color:#353027;}
 .pp-note{margin-top:6px;font-weight:700;color:#514228;}
 .pp-briefs{padding-left:18px;font-size:13px;line-height:1.75;display:flex;flex-direction:column;gap:7px;}
 .dr-tpl-paper .dr-quote-item{border-left-color:#3b3224;background:transparent;}
 .dr-tpl-paper .dr-res-item{background:#fbf9f3;border-color:#e2dac9;}
 .dr-tpl-paper .dr-qa-item{border-bottom-color:#e2dac9;}
-.pp-foot{border-top:1.5px solid #2a251d;color:#6c6250;font-family:-apple-system,"PingFang SC",sans-serif;padding:13px 24px;}
+.pp-foot{border-top:1.5px solid #2a251d;color:#6c6250;font-family:-apple-system,"Segoe UI Variable Text","Segoe UI","PingFang SC","Microsoft YaHei UI","Microsoft YaHei",sans-serif;padding:13px 24px;}
 
 /* 4. 静夜深色 (slate-brief · 420px · 克制炭灰暗色) */
 .dr-tpl-slate{width:420px;max-width:100%;background:#131517;color:#e7ebee;border-radius:14px;overflow:hidden;border:1px solid #25292e;}

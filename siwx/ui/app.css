@@ -46,6 +46,7 @@
   --chat-canvas: #efefec;                    /* 聊天消息区底色 */
   --overlay-glass: rgba(255, 255, 255, .94); /* 悬浮面板（时间轴等）玻璃底 */
   --chip-bg: #ececea;                        /* 系统消息等中性小底色 */
+  --font-mono: "SF Mono", "Cascadia Mono", "Cascadia Code", Consolas, ui-monospace, SFMono-Regular, Menlo, monospace;
 }
 [data-theme="dark"] {
   color-scheme: dark;
@@ -79,18 +80,30 @@
 * { margin: 0; padding: 0; box-sizing: border-box; }
 html {
   background: var(--bg);
-  scrollbar-width: thin;
-  scrollbar-color: var(--line-strong) transparent;
 }
-/* 全局统一细滚动条 */
-::-webkit-scrollbar { width: 8px; height: 8px; }
+/* 仅 Firefox 使用标准 scrollbar-width，避免 Chromium 121+ 因声明该属性而禁用 ::-webkit-scrollbar */
+@supports (-moz-appearance: none) {
+  html {
+    scrollbar-width: thin;
+    scrollbar-color: var(--line-strong) transparent;
+  }
+}
+/* 全局统一细腻 6px 悬浮质感滚动条 */
+::-webkit-scrollbar { width: 6px; height: 6px; }
 ::-webkit-scrollbar-track { background: transparent; }
 ::-webkit-scrollbar-thumb {
-  background: var(--line-strong); border-radius: 999px; border: 2px solid var(--bg);
+  background: color-mix(in srgb, var(--muted) 32%, transparent);
+  border-radius: 999px;
+  border: 1px solid transparent;
+  background-clip: content-box;
 }
-::-webkit-scrollbar-thumb:hover { background: var(--faint); }
+::-webkit-scrollbar-thumb:hover {
+  background: color-mix(in srgb, var(--muted) 56%, transparent);
+  border: 1px solid transparent;
+  background-clip: content-box;
+}
 body {
-  font-family: -apple-system, "Segoe UI", "Microsoft YaHei", system-ui, sans-serif;
+  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI Variable Text", "Segoe UI", "PingFang SC", "Microsoft YaHei UI", "Microsoft YaHei", "Segoe UI Emoji", system-ui, sans-serif;
   color: var(--text);
   background: var(--bg);
   min-height: 100vh;
@@ -106,7 +119,7 @@ textarea:focus-visible, [tabindex]:focus-visible {
   outline-offset: 2px;
 }
 ::selection { background: rgba(7, 193, 96, .22); }
-.mono { font-family: "SF Mono", Consolas, "Cascadia Code", monospace; }
+.mono { font-family: var(--font-mono); }
 .dim { color: var(--muted); }
 .faint { color: var(--faint); }
 .hidden { display: none !important; }
@@ -162,10 +175,11 @@ a:hover { color: var(--accent-fg); }
   width: 232px; flex: none; display: flex; flex-direction: column;
   background: var(--card); border-right: 1px solid var(--line);
   padding: 16px 14px; position: sticky; top: 0; height: 100vh;
+  overflow: hidden;
   transition: width .2s cubic-bezier(.22, 1, .36, 1), padding .2s cubic-bezier(.22, 1, .36, 1);
   z-index: 20;
 }
-.brand { display: flex; align-items: center; gap: 7px; padding: 2px 4px 14px 8px; }
+.brand { display: flex; align-items: center; gap: 7px; padding: 2px 4px 14px 8px; flex-shrink: 0; }
 .brand-text { display: inline-flex; align-items: center; gap: 2px; min-width: 0; overflow: hidden; white-space: nowrap; }
 .side-toggle {
   margin-left: auto; flex: none;
@@ -186,7 +200,7 @@ a:hover { color: var(--accent-fg); }
 
 /* 全局账号卡：微信号是身份，不是筛选器——全站只在这里切换 */
 .acc-card {
-  display: flex; align-items: center; gap: 10px;
+  display: flex; align-items: center; gap: 10px; flex-shrink: 0;
   padding: 9px 10px; margin-bottom: 12px;
   border: 1px solid var(--line); border-radius: var(--radius);
   background: var(--card); cursor: pointer;
@@ -212,6 +226,7 @@ a:hover { color: var(--accent-fg); }
 .acc-caret { flex: none; color: var(--faint); font-size: 10px; }
 .acc-pop {
   position: absolute; left: 14px; right: 14px; top: 96px; z-index: 95;
+  max-height: calc(100vh - 120px); overflow-y: auto;
   background: var(--card); border: 1px solid var(--line); border-radius: var(--radius);
   box-shadow: var(--shadow-md); padding: 6px;
 }
@@ -237,13 +252,21 @@ a:hover { color: var(--accent-fg); }
 }
 .acc-foot button:hover { background: var(--card-alt); color: var(--accent-fg); }
 
-.menu { display: flex; flex-direction: column; gap: 4px; }
+.menu {
+  display: flex; flex-direction: column; gap: 4px;
+  flex: 1; min-height: 0;
+  overflow-y: auto; overflow-x: hidden;
+  overscroll-behavior: contain;
+  scrollbar-gutter: stable;
+  padding-right: 2px;
+}
 .menu a {
-  display: flex; align-items: center; gap: 10px;
+  display: flex; align-items: center; gap: 10px; flex-shrink: 0;
   min-height: 40px; padding: 9px 12px; border-radius: var(--radius-sm); text-decoration: none;
   color: var(--muted); font-weight: 500; font-size: 14px;
   transition: background .12s ease, color .12s ease;
 }
+.menu a .nav-label { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .menu a:hover { background: var(--card-alt); color: var(--text); }
 .menu a.active { background: var(--accent-soft); color: var(--accent-fg); font-weight: 700; }
 .menu .ico { width: 18px; text-align: center; flex: none; }
@@ -257,7 +280,7 @@ a:hover { color: var(--accent-fg); }
 .menu a.active .nav-badge { background: transparent; color: var(--accent-fg); border-color: var(--accent-line); }
 @media (max-width: 900px) { .menu .nav-badge { display: none; } }
 .side-foot {
-  margin-top: auto; display: flex; align-items: center; gap: 8px;
+  margin-top: auto; flex-shrink: 0; display: flex; align-items: center; gap: 8px;
   border-top: 1px solid var(--line-soft); padding-top: 12px;
 }
 .mini { font-size: 12px; color: var(--muted); flex: 1; min-width: 0; }
@@ -302,6 +325,7 @@ a:hover { color: var(--accent-fg); }
   html.side-collapsed .acc-meta,
   html.side-collapsed .acc-caret { display: none; }
   html.side-collapsed .acc-pop {
+    position: fixed;
     left: 74px;
     right: auto;
     width: 236px;
@@ -311,16 +335,19 @@ a:hover { color: var(--accent-fg); }
   html.side-collapsed .menu {
     width: 100%;
     align-items: center;
+    scrollbar-gutter: auto;
+    padding-right: 0;
   }
   html.side-collapsed .menu a {
     width: 44px;
-    height: 40px;
-    min-height: 40px;
+    height: 38px;
+    min-height: 38px;
     padding: 0;
     justify-content: center;
     gap: 0;
   }
-  html.side-collapsed .menu a span:not(.ico),
+  html.side-collapsed .menu a .nav-label,
+  html.side-collapsed .menu a span:not(.ico):not(.nav-upd-dot),
   html.side-collapsed .menu .nav-badge { display: none; }
   html.side-collapsed .side-tour,
   html.side-collapsed .setup-hint,
@@ -343,18 +370,38 @@ a:hover { color: var(--accent-fg); }
     max-width: 1680px;
   }
 }
+/* 矮屏紧凑适配（1080p@150% / 1366×768 / 1080p@125%）：底部状态栏永远稳稳锚定 */
+@media (max-height: 840px) and (min-width: 901px) {
+  .side { padding: 14px 12px; }
+  .brand { padding-bottom: 10px; }
+  .acc-card { padding: 8px 9px; margin-bottom: 10px; }
+  .menu { gap: 2px; }
+  .menu a { min-height: 36px; padding: 7px 11px; font-size: 13.5px; border-radius: 9px; }
+  .side-foot { padding-top: 10px; }
+}
+@media (max-height: 700px) and (min-width: 901px) {
+  .side { padding: 12px 12px; }
+  .brand { padding-bottom: 8px; }
+  .acc-card { padding: 7px 9px; margin-bottom: 8px; }
+  .menu { gap: 2px; }
+  .menu a { min-height: 34px; padding: 6px 10px; font-size: 13px; }
+  .side-tour { margin-top: 6px; padding: 6px 8px; }
+  .side-foot { padding-top: 8px; }
+}
 @media (max-width: 900px) {
   .shell { flex-direction: column; }
   .side { width: 100%; height: auto; position: static; flex-direction: row;
-          align-items: center; gap: 12px; flex-wrap: wrap;
+          align-items: center; gap: 12px; flex-wrap: wrap; overflow: visible;
           border-right: none; border-bottom: 1px solid var(--line);
           padding: 10px 12px; }
   .brand { padding: 0; flex: none; }
   .acc-card { margin-bottom: 0; flex: 1; min-width: 180px; max-width: 280px; }
   .acc-pop { top: auto; }
-  .menu { flex-direction: row; flex: 1 1 100%; overflow-x: auto; gap: 4px; padding-bottom: 1px; order: 3; }
-  .menu a { min-width: 42px; justify-content: center; white-space: nowrap; }
-  .menu a span:last-child { display: none; }
+  .menu { flex-direction: row; flex: 1 1 100%; min-height: auto; overflow-x: auto; overflow-y: hidden;
+          scrollbar-gutter: auto; padding-right: 0; gap: 4px; padding-bottom: 1px; order: 3; }
+  .menu a { position: relative; min-width: 42px; min-height: 36px; padding: 7px 10px; justify-content: center; white-space: nowrap; }
+  .menu a .nav-label { display: none; }
+  .menu .nav-upd-dot { position: absolute; top: 6px; right: 6px; margin: 0; }
   .side-foot { border-top: none; padding-top: 0; margin-top: 0; margin-left: auto; }
   .side-foot .mini { display: none; }
   .view { padding: 18px 14px; }
@@ -406,7 +453,8 @@ a:hover { color: var(--accent-fg); }
   background: var(--card-alt); color: var(--text);
   border: 1px solid var(--line); border-radius: var(--radius);
   padding: 14px 16px; min-height: 120px; max-height: 320px; overflow-y: auto;
-  font-family: "SF Mono", Consolas, "Cascadia Code", monospace;
+  scrollbar-gutter: stable;
+  font-family: var(--font-mono);
   font-size: 12px; line-height: 1.75;
 }
 .log-line { white-space: pre-wrap; word-break: break-word; border-bottom: 1px solid var(--line-soft); padding: 2px 0; }
@@ -555,7 +603,7 @@ input[type="checkbox"] { accent-color: var(--accent); min-height: auto; }
 .disc-head { display: flex; justify-content: space-between; align-items: baseline; gap: 12px; padding: 18px 24px 0; }
 .disc-head h2 { font-size: 17px; font-weight: 700; color: var(--text); }
 .disc-sub { font-size: 12px; color: var(--muted); padding: 4px 24px 12px; }
-.disc-body { flex: 1; overflow-y: auto; padding: 0 24px; }
+.disc-body { flex: 1; overflow-y: auto; scrollbar-gutter: stable; padding: 0 24px; }
 /* 分节层级：细线分隔 + 统一节标题，纯排版不加花 */
 .disc-body h4 {
   font-size: 14px; font-weight: 700; letter-spacing: .2px;
@@ -595,7 +643,7 @@ input[type="checkbox"] { accent-color: var(--accent); min-height: auto; }
 .ob-head { display: flex; align-items: center; gap: 8px; }
 .ob-steps { display: flex; gap: 8px; flex-wrap: wrap; flex: 1; }
 .ob-close { margin-left: auto; }
-.ob-body { flex: 1; overflow-y: auto; min-height: 0; padding-top: 10px; }
+.ob-body { flex: 1; overflow-y: auto; scrollbar-gutter: stable; min-height: 0; padding-top: 10px; }
 .ob-actions { display: flex; gap: 10px; margin-top: 18px; flex-wrap: wrap; align-items: center; }
 /* 进度条/日志区在按钮行下方出现时留出呼吸间距（否则顶死按钮，像被裁掉一块） */
 #ob-progress, #ob-log { margin-top: 12px; }
@@ -637,7 +685,7 @@ input[type="checkbox"] { accent-color: var(--accent); min-height: auto; }
 
 /* 侧栏「引导未完成」提示（跳过首启向导后常驻，点击续跑向导；见 app.js updateSetupHint） */
 .setup-hint {
-  display: flex; align-items: center; gap: 8px;
+  display: flex; align-items: center; gap: 8px; flex-shrink: 0;
   margin: 10px 12px 0; padding: 9px 11px;
   border: 1px solid var(--warn-line); border-radius: var(--radius);
   background: var(--warn-soft); color: var(--warn);
@@ -648,7 +696,7 @@ input[type="checkbox"] { accent-color: var(--accent); min-height: auto; }
 /* 侧栏「使用导览」常驻入口（app.js ensureSideTour；新/老用户与跳过过引导
  * 的用户都可重看分步导览） */
 .side-tour {
-  display: flex; align-items: center; gap: 7px;
+  display: flex; align-items: center; gap: 7px; flex-shrink: 0;
   margin: 8px 2px 0; padding: 7px 9px; width: calc(100% - 4px);
   border: 0; border-radius: var(--radius-sm);
   background: transparent; color: var(--muted);
@@ -661,7 +709,7 @@ input[type="checkbox"] { accent-color: var(--accent); min-height: auto; }
 
 /* 侧栏任务运行指示（app.js sideJob；只读展示，点「查看」跳对应页面） */
 .side-job {
-  display: flex; align-items: center; gap: 7px;
+  display: flex; align-items: center; gap: 7px; flex-shrink: 0;
   margin: 8px 2px 0; padding: 7px 9px; width: calc(100% - 4px);
   border: 1px solid var(--accent-line); border-radius: var(--radius);
   background: var(--accent-soft); color: var(--accent-fg);
@@ -731,7 +779,7 @@ input[type="checkbox"] { accent-color: var(--accent); min-height: auto; }
 .g-input { flex: 1; font-size: 12.5px; padding: 7px 10px; }
 .g-textarea {
   width: 100%; min-height: 78px; resize: vertical;
-  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-family: var(--font-mono);
   font-size: 12px; line-height: 1.5; padding: 8px 10px;
   border: 1px solid var(--line); border-radius: var(--radius-sm);
   background: var(--card); color: var(--text);
@@ -856,51 +904,177 @@ input[type="checkbox"] { accent-color: var(--accent); min-height: auto; }
   .view-enter { animation: none !important; }
 }
 
-/* ── macOS 原生客户端桌面精修（html.mac-app 由 Swift WKWebView 首帧注入）── */
-html.mac-app body {
-  font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "SF Pro Display", "PingFang SC", system-ui, sans-serif;
+/* ── 全平台桌面视觉精修（macOS WKWebView / Windows WebView2 / 桌面壳共享）── */
+html.mac-app body,
+html.desktop-app body,
+html.win-app body {
   overscroll-behavior: none;
 }
-html.mac-app .side {
-  padding-top: 44px;
+html.mac-app .side,
+html.desktop-app .side,
+html.win-app .side {
   background: color-mix(in srgb, var(--card) 92%, var(--bg));
   user-select: none;
   -webkit-user-select: none;
 }
-html.mac-app .acc-pop {
-  top: 124px;
+html.mac-app .acc-pop,
+html.desktop-app .acc-pop,
+html.win-app .acc-pop {
   backdrop-filter: blur(18px);
   -webkit-backdrop-filter: blur(18px);
+  background: color-mix(in srgb, var(--card) 90%, transparent);
 }
-html.mac-app .brand { padding: 0 8px 14px; }
-html.mac-app .logo {
+html.mac-app .logo,
+html.desktop-app .logo,
+html.win-app .logo {
   background: linear-gradient(135deg, #10cf6a, #05964a);
   box-shadow: 0 3px 10px rgba(7, 193, 96, .28);
 }
-html.mac-app .menu a {
-  min-height: 37px;
-  padding: 8px 11px;
+html.mac-app .menu,
+html.desktop-app .menu,
+html.win-app .menu {
+  gap: 2px;
+}
+html.mac-app .menu a,
+html.desktop-app .menu a,
+html.win-app .menu a {
+  min-height: 36px;
+  padding: 7px 11px;
   border-radius: 9px;
   font-size: 13.5px;
 }
-html.mac-app .menu a.active {
+html.mac-app .menu a.active,
+html.desktop-app .menu a.active,
+html.win-app .menu a.active {
   box-shadow: inset 0 0 0 1px var(--accent-line);
 }
-html.mac-app .view {
+html.mac-app .view,
+html.desktop-app .view,
+html.win-app .view {
   padding-top: 22px;
 }
+
+/* ── macOS 专属：顶部红绿灯拖拽留白与苹果字体栈 ── */
+html.mac-app body {
+  font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "SF Pro Display", "PingFang SC", system-ui, sans-serif;
+}
+html.mac-app .side {
+  padding-top: 44px;
+}
+html.mac-app .acc-pop {
+  top: 124px;
+}
+html.mac-app .brand { padding: 0 8px 14px; }
 html.mac-app .ob-overlay,
 html.mac-app .disc-overlay {
   padding-top: 44px;
 }
-html.mac-app ::-webkit-scrollbar { width: 6px; height: 6px; }
-html.mac-app ::-webkit-scrollbar-thumb {
-  background: color-mix(in srgb, var(--muted) 34%, transparent);
-  border: 1px solid transparent;
-  background-clip: content-box;
+
+/* ── Windows 专属：ClearType 清晰度与微软雅黑字重断层优化 ── */
+html.win-app {
+  --faint: #7f8681;
 }
-html.mac-app ::-webkit-scrollbar-thumb:hover {
-  background: color-mix(in srgb, var(--muted) 56%, transparent);
+html.win-app[data-theme="dark"] {
+  --faint: #7d857f;
+}
+html.win-app body {
+  font-family: "Segoe UI Variable Text", "Segoe UI", "Microsoft YaHei UI", "Microsoft YaHei", "Segoe UI Emoji", system-ui, sans-serif;
+  text-rendering: optimizeLegibility;
+}
+/* 微软雅黑仅含 400/700 实体字重，500 塌陷发虚；以字色区分常规与选中层级更锐利 */
+html.win-app .menu a {
+  font-weight: 400;
+  color: color-mix(in srgb, var(--text) 76%, var(--muted));
+}
+html.win-app .menu a.active {
+  font-weight: 700;
+  color: var(--accent-fg);
+}
+html.win-app .btn {
+  font-weight: 600;
+}
+
+/* ── 后端断连全局非阻断自救横幅 ── */
+.sx-offline-banner {
+  position: fixed;
+  top: 14px;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 950;
+  width: min(640px, calc(100vw - 28px));
+  padding: 10px 14px;
+  border-radius: var(--radius-lg);
+  background: var(--overlay-glass);
+  backdrop-filter: blur(14px);
+  -webkit-backdrop-filter: blur(14px);
+  border: 1px solid var(--danger-line);
+  box-shadow: var(--shadow-md);
+  display: flex;
+  align-items: center;
+  gap: 11px;
+  animation: sxOffIn .2s ease-out both;
+}
+html.mac-app .sx-offline-banner { top: 36px; }
+@keyframes sxOffIn {
+  from { opacity: 0; transform: translate(-50%, -10px); }
+  to { opacity: 1; transform: translate(-50%, 0); }
+}
+.sx-off-dot {
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  flex: none;
+  background: var(--danger);
+  box-shadow: 0 0 0 3px var(--danger-soft);
+  animation: dotPulse 1.3s ease-in-out infinite;
+}
+.sx-off-text {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.sx-off-text b {
+  font-size: 13px;
+  font-weight: 700;
+  color: var(--danger);
+  line-height: 1.3;
+}
+.sx-off-text span {
+  font-size: 12px;
+  color: var(--muted);
+  line-height: 1.45;
+  word-break: break-word;
+}
+.sx-off-ops {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex: none;
+}
+.sx-off-ops .btn-sm {
+  min-height: 30px;
+  padding: 4px 12px;
+  font-size: 12px;
+}
+.sx-off-close {
+  border: 0;
+  background: transparent;
+  color: var(--muted);
+  font-size: 18px;
+  line-height: 1;
+  cursor: pointer;
+  padding: 2px 5px;
+  border-radius: 6px;
+}
+.sx-off-close:hover { background: var(--card-alt); color: var(--text); }
+@media (max-width: 640px) {
+  .sx-offline-banner { flex-wrap: wrap; align-items: flex-start; }
+  .sx-off-ops { width: 100%; justify-content: flex-end; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .sx-offline-banner, .sx-off-dot { animation: none; }
 }
 
 /* ── 全局自动检查更新：侧边栏角标 / 入口胶囊 / 右上角轻提示浮卡 ── */
@@ -909,6 +1083,7 @@ html.mac-app ::-webkit-scrollbar-thumb:hover {
   background: var(--accent); box-shadow: 0 0 0 2px rgba(7, 193, 96, .24);
 }
 .side-update {
+  flex-shrink: 0;
   margin: 8px 2px 6px; padding: 7px 10px; border-radius: var(--radius-sm);
   border: 1px solid var(--accent-line); background: var(--accent-soft);
   color: var(--accent-fg); font-size: 12px; font-weight: 600;

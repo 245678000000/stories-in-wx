@@ -1,6 +1,6 @@
-/* ══ 电影级七幕年度报告高定样式（Wrapped Cinema Stage） ═════════════════════
- * 7 幕独立情绪画卷 + 拟物机械键盘 + 复古磁带留言机 + 深墨绿航站楼登机牌 +
- * 彩色胶带十二月陪伴墙 + 宣纸双页年度词典 + 3D 表情卡堆 + 终章 Bento 典藏海报。
+/* ══ 电影级八幕年度报告高定样式（Wrapped Cinema Stage） ═════════════════════
+ * 8 幕独立情绪画卷 + 拟物机械键盘 + 复古磁带留言机 + 深墨绿航站楼登机牌 +
+ * 相逢与告别社交变迁档案 + 彩色胶带十二月陪伴墙 + 宣纸双页年度词典 + 3D 表情卡堆 + 终章 Bento 典藏海报。
  * 全部纯 CSS + SVG 60fps 硬件加速动效，内置一键隐私打码模式。 */
 
 .aw-stage {
@@ -8,7 +8,8 @@
   border-radius: 20px;
   border: 1px solid var(--line);
   overflow: hidden;
-  min-height: 690px;
+  /* 大屏保持 690px 电影舞台感，矮屏（1080p@150% / 1366×768）自适应视口避免单幕截断 */
+  min-height: min(690px, calc(100vh - 72px));
   display: flex;
   flex-direction: column;
   background: linear-gradient(145deg, #f3faf6 0%, #f8fbf9 52%, #eff8f2 100%);
@@ -39,6 +40,12 @@
 .aw-stage.theme-sky-night {
   background: linear-gradient(180deg, #0b132b 0%, #1c2541 48%, #31446b 82%, #0a0f1d 100%);
   color: #edf2ff;
+}
+.aw-stage.theme-social {
+  background: radial-gradient(circle at 12% 14%, rgba(7, 193, 96, .11) 0%, transparent 46%),
+              radial-gradient(circle at 88% 88%, rgba(225, 90, 108, .09) 0%, transparent 48%),
+              linear-gradient(155deg, #f3faf6 0%, #f9faf8 54%, #fbf6f5 100%);
+  color: #18201b;
 }
 .aw-stage.theme-board {
   background: radial-gradient(circle at 15% 15%, #eef9f2 0%, #f5f7f3 60%, #edf4ee 100%);
@@ -156,6 +163,7 @@
   min-height: 0;
   padding: 12px 28px 18px;
   overflow-y: auto;
+  scrollbar-gutter: stable;
   display: flex;
   flex-direction: column;
 }
@@ -316,7 +324,7 @@
   backdrop-filter: blur(8px);
 }
 .aw-hm-scroll { overflow-x: auto; padding-bottom: 4px; }
-.aw-hm-svg { width: 100%; min-width: 680px; height: auto; display: block; }
+.aw-hm-svg { width: 100%; min-width: 560px; height: auto; display: block; }
 .aw-hm-cell { rx: 2.5; cursor: pointer; transition: opacity .15s ease, transform .12s ease; }
 .aw-hm-cell:hover { stroke: #07a853; stroke-width: 1.4; }
 .aw-hm-cell.dim { opacity: .16; }
@@ -485,7 +493,7 @@
   border: 1px solid #26362e;
   box-shadow: inset 0 2px 10px rgba(0, 0, 0, .65);
   color: #7df2b2;
-  font-family: "SF Mono", Menlo, monospace;
+  font-family: var(--font-mono, "SF Mono", "Cascadia Mono", Consolas, Menlo, monospace);
 }
 .aw-tape-led-top { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; }
 .aw-tape-led-hms { font-size: 24px; font-weight: 700; letter-spacing: 1px; text-shadow: 0 0 10px rgba(80, 240, 150, .4); }
@@ -580,7 +588,7 @@
   border-bottom: 1px solid rgba(255, 255, 255, .06); font-size: 12.5px;
 }
 .aw-route-row:last-child { border-bottom: 0; }
-.aw-route-idx { color: #36e287; font-family: "SF Mono", monospace; font-weight: 700; }
+.aw-route-idx { color: #36e287; font-family: var(--font-mono, "SF Mono", "Cascadia Mono", Consolas, Menlo, monospace); font-weight: 700; }
 .aw-route-nm { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 600; }
 .aw-route-out { text-align: right; color: #4ae390; font-variant-numeric: tabular-nums; }
 .aw-route-in { text-align: right; color: #f1c360; font-variant-numeric: tabular-nums; }
@@ -608,7 +616,173 @@
   transition: width .8s cubic-bezier(.22, .85, .3, 1);
 }
 
-/* ══ 第 5 幕：十二个月彩色胶带陪伴墙 ══ */
+/* ══ 第 5 幕：相逢与告别（年度社交版图变迁） ══ */
+.aw-soc-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 16px;
+}
+.aw-soc-card {
+  background: rgba(255, 255, 255, .86);
+  border: 1px solid rgba(20, 35, 25, .08);
+  border-radius: 16px;
+  padding: 15px 17px;
+  box-shadow: 0 10px 26px -18px rgba(15, 40, 26, .22);
+  display: flex;
+  flex-direction: column;
+  gap: 11px;
+  min-width: 0;
+}
+.aw-soc-card.add-friend { border-top: 3px solid #07c160; }
+.aw-soc-card.add-group  { border-top: 3px solid #1698b6; }
+.aw-soc-card.del-me     { border-top: 3px solid #d9822b; }
+.aw-soc-card.del-peer   { border-top: 3px solid #d94b5b; }
+.aw-soc-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 10px;
+}
+.aw-soc-title {
+  font-size: 13.5px;
+  font-weight: 800;
+  color: #1b2820;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.aw-soc-sub {
+  font-size: 11.5px;
+  color: #6b7b71;
+  margin-top: 2px;
+}
+.aw-soc-num {
+  font-size: 28px;
+  font-weight: 900;
+  line-height: 1;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.aw-soc-card.add-friend .aw-soc-num { color: #07a853; }
+.aw-soc-card.add-group  .aw-soc-num { color: #0e829c; }
+.aw-soc-card.del-me     .aw-soc-num { color: #c46d18; }
+.aw-soc-card.del-peer   .aw-soc-num { color: #c93b4b; }
+.aw-soc-num small { font-size: 12px; font-weight: 700; margin-left: 2px; opacity: .78; }
+
+.aw-soc-champ {
+  display: flex;
+  align-items: center;
+  gap: 11px;
+  padding: 10px 12px;
+  border-radius: 12px;
+  background: linear-gradient(135deg, #f0fbf5 0%, #f8fcfa 100%);
+  border: 1px solid rgba(7, 193, 96, .18);
+}
+.aw-soc-card.add-group .aw-soc-champ {
+  background: linear-gradient(135deg, #eff9fc 0%, #f7fbfd 100%);
+  border-color: rgba(22, 152, 182, .2);
+}
+.aw-soc-champ-main { flex: 1; min-width: 0; }
+.aw-soc-champ-k { font-size: 10.5px; font-weight: 700; color: #07944a; }
+.aw-soc-card.add-group .aw-soc-champ-k { color: #0e829c; }
+.aw-soc-champ-name {
+  font-size: 15px; font-weight: 800; color: #16211a;
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap; margin-top: 1px;
+}
+.aw-soc-champ-meta { font-size: 11px; color: #63746a; margin-top: 2px; }
+.aw-soc-champ-val {
+  text-align: right; flex: none;
+  font-size: 17px; font-weight: 900; color: #07a853; font-variant-numeric: tabular-nums;
+}
+.aw-soc-card.add-group .aw-soc-champ-val { color: #0e829c; }
+.aw-soc-champ-val small { display: block; font-size: 10px; font-weight: 600; color: #6b7c71; }
+
+.aw-soc-rank { display: flex; flex-direction: column; gap: 5px; }
+.aw-soc-rrow {
+  display: grid;
+  grid-template-columns: 20px minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 8px;
+  padding: 5px 8px;
+  border-radius: 9px;
+  background: #f6faf7;
+  font-size: 12px;
+}
+.aw-soc-card.add-group .aw-soc-rrow { background: #f4f9fb; }
+.aw-soc-ridx { font-weight: 800; font-size: 11px; color: #7a8b80; font-family: var(--font-mono, "SF Mono", "Cascadia Mono", Consolas, Menlo, monospace); }
+.aw-soc-rnm { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 600; color: #1e2c23; }
+.aw-soc-rval { font-size: 11.5px; color: #56685d; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.aw-soc-lively {
+  font-size: 11.5px; color: #0e7289; background: #edf8fb; border: 1px solid #d4edf4;
+  border-radius: 9px; padding: 6px 10px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+
+.aw-soc-chips { display: flex; flex-wrap: wrap; gap: 6px; }
+.aw-soc-chip {
+  display: inline-flex; align-items: center; gap: 5px;
+  padding: 4px 9px; border-radius: 9px;
+  background: #fdf7ef; border: 1px solid #f2dfc6;
+  font-size: 11.5px; color: #543716; max-width: 100%;
+}
+.aw-soc-chip b { font-weight: 700; max-width: 120px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.aw-soc-chip small { font-size: 10.5px; color: #9c7548; white-space: nowrap; }
+
+.aw-soc-peer-list {
+  display: flex; flex-direction: column; gap: 7px;
+  max-height: 220px; overflow-y: auto;
+}
+.aw-shot-canvas .aw-soc-peer-list { max-height: none; overflow: visible; }
+.aw-soc-peer-row {
+  display: flex; align-items: center; gap: 10px;
+  padding: 8px 10px; border-radius: 11px;
+  background: #fff6f7; border: 1px solid #f6d7dc;
+}
+.aw-soc-peer-row.recovered {
+  background: #f5fbf7; border-color: #d6eedf;
+}
+.aw-soc-peer-main { flex: 1; min-width: 0; }
+.aw-soc-peer-name { font-size: 13px; font-weight: 800; color: #1b241f; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.aw-soc-peer-meta { font-size: 11px; color: #6f7772; margin-top: 1px; }
+.aw-soc-badge {
+  flex: none; padding: 2px 8px; border-radius: 999px;
+  font-size: 10.5px; font-weight: 700; white-space: nowrap;
+}
+.aw-soc-badge.active { background: #fde4e7; color: #b92639; }
+.aw-soc-badge.rec    { background: #e3f7eb; color: #078743; }
+.aw-soc-empty {
+  padding: 18px 12px; border-radius: 12px; text-align: center;
+  background: #f7faf8; color: #6c7d72; font-size: 12.5px; line-height: 1.6;
+}
+.aw-soc-foot-note {
+  margin-top: auto; font-size: 11px; color: #7c8a81; line-height: 1.5;
+}
+
+/* Bento 终章社交变迁四格带 */
+.aw-bento-soc {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 8px;
+  margin-top: 2px;
+}
+.aw-bsoc-cell {
+  background: #f7faf8;
+  border: 1px solid #e5efe9;
+  border-radius: 10px;
+  padding: 8px 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+}
+.aw-bsoc-cell.warn { background: #fff7f7; border-color: #f4d8dc; }
+.aw-bsoc-cell.amber { background: #fdf8f1; border-color: #f2e1ca; }
+.aw-bsoc-k { font-size: 10.5px; color: #6a7a70; font-weight: 700; }
+.aw-bsoc-v { font-size: 17px; font-weight: 900; color: #07a853; font-variant-numeric: tabular-nums; line-height: 1.15; }
+.aw-bsoc-cell.amber .aw-bsoc-v { color: #c46d18; }
+.aw-bsoc-cell.warn .aw-bsoc-v  { color: #c93b4b; }
+.aw-bsoc-s { font-size: 11px; color: #54645a; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+/* ══ 第 6 幕：十二个月彩色胶带陪伴墙 ══ */
 .aw-pinboard {
   background: repeating-linear-gradient(90deg, #e7ebe4 0, #e7ebe4 1px, #eef1ec 1px, #eef1ec 140px);
   border: 6px solid #fff;
@@ -820,13 +994,26 @@
 .aw-sns-mini-m { font-size: 11px; color: #07944a; font-weight: 700; margin-top: auto; }
 
 @media (max-width: 1020px) {
-  .aw-s1-grid, .aw-s3-layout, .aw-air-grid, .aw-s6-grid { grid-template-columns: 1fr; }
+  .aw-s1-grid, .aw-s3-layout, .aw-air-grid, .aw-soc-grid, .aw-s6-grid { grid-template-columns: 1fr; }
   .aw-month-wall { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-  .aw-sky-bottom { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .aw-sky-bottom, .aw-bento-soc { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .aw-bento .aw-bc { grid-column: span 12; }
   .aw-bento-months { grid-template-columns: repeat(6, minmax(0, 1fr)); }
   .aw-sns-strip { grid-template-columns: 1fr; }
   .aw-s1-kpis { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+}
+@media (max-width: 900px) {
+  .aw-stage { min-height: min(620px, calc(100vh - 156px)); border-radius: 16px; }
+  .aw-topbar { padding: 12px 14px 6px; gap: 8px; }
+  .aw-body { padding: 10px 16px 14px; }
+  .aw-foot { padding: 8px 16px 12px; flex-wrap: wrap; gap: 8px; }
+  .aw-sky-canvas { margin-left: -16px; margin-right: -16px; }
+  .aw-sky-bottom { margin: 0 -16px -14px; padding: 12px 16px; }
+}
+@media (max-width: 760px) {
+  .aw-dict-book { grid-template-columns: 1fr; min-height: auto; }
+  .aw-runways { grid-template-columns: 1fr; }
+  .aw-s1-kpis { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }
 @media (prefers-reduced-motion: reduce) {
   .aw-scene, .aw-reel, .aw-pass-stamp { animation: none; }

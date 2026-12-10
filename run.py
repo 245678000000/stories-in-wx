@@ -9,13 +9,18 @@
     python run.py decrypt [--db-dir X] [--out DIR]
     python run.py serve [--port 8787]
 """
+import ctypes
 import importlib.util
+import os
 import sys
+import time
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 _WXGF_WORKER_FLAG = "--wxgf-worker"
+_WXGF_DAEMON_FLAG = "--wxgf-daemon"
+_WAIT_PID_FLAG = "--wait-pid"
 
 # requirements.txt 的「导入名 → pip 包名」映射。第三方模块在 siwx 里基本是
 # 模块级裸导入（`discover.py` 的 psutil 是有意例外：它能降级），缺依赖时直接
@@ -28,6 +33,7 @@ _WXGF_WORKER_FLAG = "--wxgf-worker"
 _REQUIRED_DEPS = {
     "Crypto": "pycryptodome",
     "flask": "flask",
+    "waitress": "waitress",
     "psutil": "psutil",
     "openpyxl": "openpyxl",
     "rich": "rich",
@@ -57,7 +63,7 @@ def _deps_failure(missing: list) -> int:
 
 
 def _run_wxgf_worker(dll: str) -> int:
-    """打包版 wxgf 转码 worker 入口（P1-1）。
+    """打包版 wxgf 转码一次性 worker 入口（P1-1，向后兼容）。
 
     PyInstaller 打包后 sys.executable 是本程序的 exe，`python -c <脚本>`
     的调用方式必然被 CLI 的 argparse 当成未知参数。media.convert_wxgf()
@@ -76,6 +82,91 @@ def _run_wxgf_worker(dll: str) -> int:
         code = e.code
         return code if isinstance(code, int) else (0 if code is None else 1)
     return 0
+
+
+def _run_wxgf_daemon(dll: str) -> int:
+    """打包版 wxgf 常驻转码守护进程入口（通过 stdin/stdout JSON 行协议复用 DLL）。"""
+    from siwx.media import _WXGF_DAEMON
+
+    sys.argv = [sys.argv[0], dll]
+    try:
+        exec(compile(_WXGF_DAEMON, "<wxgf-daemon>", "exec"), {"__name__": "__main__"})
+    except SystemExit as e:
+        code = e.code
+        return code if isinstance(code, int) else (0 if code is None else 1)
+    return 0
+
+
+def _pid_is_alive(pid: int) -> bool:
+    """跨平台判断指定 PID 的进程是否仍在运行。"""
+    if not isinstance(pid, int) or pid <= 0:
+        return False
+    if os.name == "nt" and hasattr(ctypes, "WinDLL"):
+        SYNCHRONIZE = 0x00100000
+        WAIT_TIMEOUT = 0x00000102
+        ERROR_ACCESS_DENIED = 5
+        k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        k32.OpenProcess.argtypes = [ctypes.c_uint32, ctypes.c_int, ctypes.c_uint32]
+        k32.OpenProcess.restype = ctypes.c_void_p
+        k32.WaitForSingleObject.argtypes = [ctypes.c_void_p, ctypes.c_uint32]
+        k32.WaitForSingleObject.restype = ctypes.c_uint32
+        k32.CloseHandle.argtypes = [ctypes.c_void_p]
+        k32.CloseHandle.restype = ctypes.c_int
+        h = k32.OpenProcess(SYNCHRONIZE, 0, pid)
+        if not h:
+            return ctypes.get_last_error() == ERROR_ACCESS_DENIED
+        try:
+            return k32.WaitForSingleObject(h, 0) == WAIT_TIMEOUT
+        finally:
+            k32.CloseHandle(h)
+    try:
+        os.kill(pid, 0)
+        return True
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    except OSError:
+        return False
+
+
+def _wait_for_pid_exit(pid: int, timeout: float = 12.0, poll_interval: float = 0.2) -> bool:
+    """等待旧进程退出（最多 timeout 秒），供自动更新无缝热重启防单实例竞态。"""
+    if not isinstance(pid, int) or pid <= 0 or pid == os.getpid():
+        return True
+    deadline = time.monotonic() + max(0.0, float(timeout))
+    while _pid_is_alive(pid):
+        if time.monotonic() >= deadline:
+            return False
+        time.sleep(min(poll_interval, max(0.01, deadline - time.monotonic())))
+    return True
+
+
+def _consume_wait_pid_arg(argv: list[str]) -> tuple[int | None, list[str]]:
+    """从参数列表中提取并移除 `--wait-pid <pid>` 或 `--wait-pid=<pid>`。"""
+    wait_pid: int | None = None
+    cleaned: list[str] = []
+    i = 0
+    n = len(argv)
+    while i < n:
+        tok = argv[i]
+        if tok == _WAIT_PID_FLAG and i + 1 < n:
+            try:
+                wait_pid = int(argv[i + 1])
+            except ValueError:
+                wait_pid = None
+            i += 2
+            continue
+        if tok.startswith(_WAIT_PID_FLAG + "="):
+            try:
+                wait_pid = int(tok.split("=", 1)[1])
+            except ValueError:
+                wait_pid = None
+            i += 1
+            continue
+        cleaned.append(tok)
+        i += 1
+    return wait_pid, cleaned
 
 
 if __name__ == "__main__":
@@ -108,6 +199,16 @@ if __name__ == "__main__":
             sys.exit(2)
         # worker 只需 stdlib（sys/os/ctypes），不碰 siwx 包，免预检
         sys.exit(_run_wxgf_worker(_argv[1]))
+    if _argv and _argv[0] == _WXGF_DAEMON_FLAG:
+        if len(_argv) < 2:
+            print("wxgf daemon: 缺少 DLL 路径参数", file=sys.stderr)
+            sys.exit(2)
+        sys.exit(_run_wxgf_daemon(_argv[1]))
+    # 自动更新热重启衔接：先等待旧进程退出再初始化服务/单实例检测
+    _wait_pid, _cleaned_argv = _consume_wait_pid_arg(_argv)
+    if _wait_pid is not None:
+        sys.argv = [sys.argv[0], *_cleaned_argv]
+        _wait_for_pid_exit(_wait_pid, timeout=12.0)
     _missing = _missing_deps()
     if _missing:
         sys.exit(_deps_failure(_missing))

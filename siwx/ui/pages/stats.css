@@ -1,5 +1,5 @@
 /* 聊天统计页 —— 所有图表用内联 SVG 手绘，零外部依赖，沿用全局设计 token */
-@import url('./annual_wrapped.css?v=2026120702');
+@import url('./annual_wrapped.css?v=2026120906');
 
 /* 栏距 24px：指标卡行与图表面板行之间此前 18px 偏挤（用户实测反馈），
    整体行间距统一放宽 */

@@ -5,6 +5,7 @@ page_size=4096、AES-256-CBC、HMAC-SHA512、PBKDF2-SHA512×2、
 reserve=80、每页 IV 存于 reserve 区前 16 字节、page1 前 16 字节为 salt。
 验证一个候选密钥只需文件前 4KB —— 全系统的验证咽喉。
 """
+import ctypes
 import hashlib
 import hmac
 import os
@@ -78,32 +79,104 @@ class DbEntry:
         self.page1 = page1
 
 
-def _read_page1(path: Path):
+_READ_PAGE1_DELAYS = (0.03, 0.06, 0.12)
+_REPLACE_RETRY_DELAYS = (0.08, 0.14, 0.24, 0.38, 0.60)  # 共最多 6 次尝试，退避 0.08s~0.60s
+
+
+def _read_page1_win32_shared(path: Path) -> bytes | None:
+    """Windows 下通过 CreateFileW(FILE_SHARE_READ|WRITE|DELETE) 仅只读前 4096 字节，不复制整库。"""
+    if os.name != "nt":
+        return None
     try:
-        with open(path, "rb") as f:
-            page1 = f.read(PAGE_SZ)
-    except OSError:
-        # 微信占用中：复制到临时文件再读。
-        # 必须用 mkstemp 生成唯一名：Flask 以 threaded=True 运行，且 /api/status
-        # 每次请求都会走这里，「微信占用中」时同进程多线程会同时复制。旧实现
-        # 用 f"siwx_p1_{os.getpid()}.tmp" 只含 PID，两个线程会撞名互相覆盖，
-        # 导致读到对方的 page1 → salt 张冠李戴 → 污染 DPAPI 密钥库。
-        tmp = None
-        try:
-            fd, name = tempfile.mkstemp(prefix="siwx_p1_", suffix=".tmp")
-            os.close(fd)
-            tmp = Path(name)
-            shutil.copy2(path, tmp)
-            with open(tmp, "rb") as f:
-                page1 = f.read(PAGE_SZ)
-        except OSError:
+        kernel32 = ctypes.windll.kernel32
+        CreateFileW = kernel32.CreateFileW
+        ReadFile = kernel32.ReadFile
+        CloseHandle = kernel32.CloseHandle
+
+        CreateFileW.argtypes = [
+            ctypes.c_wchar_p, ctypes.c_uint32, ctypes.c_uint32,
+            ctypes.c_void_p, ctypes.c_uint32, ctypes.c_uint32, ctypes.c_void_p,
+        ]
+        CreateFileW.restype = ctypes.c_void_p
+        ReadFile.argtypes = [
+            ctypes.c_void_p, ctypes.c_void_p, ctypes.c_uint32,
+            ctypes.POINTER(ctypes.c_uint32), ctypes.c_void_p,
+        ]
+        ReadFile.restype = ctypes.c_int
+        CloseHandle.argtypes = [ctypes.c_void_p]
+        CloseHandle.restype = ctypes.c_int
+
+        GENERIC_READ = 0x80000000
+        FILE_SHARE_ALL = 0x00000001 | 0x00000002 | 0x00000004
+        OPEN_EXISTING = 3
+        FILE_ATTRIBUTE_NORMAL = 0x80
+        INVALID_HANDLE_VALUE = ctypes.c_void_p(-1).value
+
+        handle = CreateFileW(
+            str(path), GENERIC_READ, FILE_SHARE_ALL,
+            None, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, None,
+        )
+        if not handle or handle == INVALID_HANDLE_VALUE:
             return None
+        try:
+            buf = ctypes.create_string_buffer(PAGE_SZ)
+            n_read = ctypes.c_uint32(0)
+            ok = ReadFile(handle, buf, PAGE_SZ, ctypes.byref(n_read), None)
+            if not ok or n_read.value < PAGE_SZ:
+                return None
+            return buf.raw[:n_read.value]
         finally:
-            if tmp is not None:
-                tmp.unlink(missing_ok=True)
-    if len(page1) < PAGE_SZ or page1.count(0) == PAGE_SZ:
+            CloseHandle(handle)
+    except Exception:
+        return None
+
+
+def _read_page1(path: Path):
+    """读取数据库文件前 4096 字节；遇瞬时锁仅做轻量短退避与只读共享读取，严禁整库拷贝。"""
+    page1 = None
+    max_attempts = len(_READ_PAGE1_DELAYS) + 1
+    for attempt in range(max_attempts):
+        try:
+            with open(path, "rb") as f:
+                page1 = f.read(PAGE_SZ)
+            break
+        except OSError:
+            if os.name == "nt":
+                shared_data = _read_page1_win32_shared(path)
+                if shared_data is not None:
+                    page1 = shared_data
+                    break
+            if attempt < len(_READ_PAGE1_DELAYS):
+                time.sleep(_READ_PAGE1_DELAYS[attempt])
+            else:
+                return None
+    if not page1 or len(page1) < PAGE_SZ or page1.count(0) == PAGE_SZ:
         return None
     return page1
+
+
+def _replace_with_retry(src: Path, dst: Path, *, max_attempts: int = 6) -> None:
+    """原子替换封装：针对 Windows NTFS 独占锁（PermissionError/共享冲突）做指数退避重试。"""
+    attempts = max(1, int(max_attempts))
+    for attempt in range(attempts):
+        try:
+            os.replace(src, dst)
+            if attempt > 0:
+                _slog.detailed("cipher", f"os.replace 第 {attempt + 1} 次重试成功 dst={dst.name}")
+            return
+        except (FileNotFoundError, IsADirectoryError, NotADirectoryError):
+            raise
+        except (PermissionError, OSError) as e:
+            winerr = getattr(e, "winerror", None)
+            retryable = (
+                isinstance(e, PermissionError)
+                or winerr in (5, 32, 33)
+                or os.name == "nt"
+            )
+            if not retryable or attempt + 1 >= attempts:
+                raise
+            delay = _REPLACE_RETRY_DELAYS[min(attempt, len(_REPLACE_RETRY_DELAYS) - 1)]
+            time.sleep(delay)
 
 
 def collect_db_files(db_dir: str):
@@ -447,7 +520,7 @@ def decrypt_database(src: Path, dst: Path, enc_key: bytes, progress=None) -> int
                     _slog.detailed("cipher", f"检测到 WAL 头在解密期间变更 src={src.name}，重试一次")
                     continue
 
-            os.replace(tmp_out, dst)   # 原子替换，成功后才覆盖旧明文库
+            _replace_with_retry(tmp_out, dst)   # 原子替换（含 Windows 独占锁退避重试），成功后才覆盖旧明文库
             tmp_out = None
             # 清理输出目录中可能由只读打开残留的旧 -wal/-shm，避免 SQLite 读到过期页
             for suffix in ("-wal", "-shm"):
@@ -560,7 +633,7 @@ def encrypt_database(src: Path, dst: Path, enc_key: bytes, salt: bytes = None,
                     progress(pgno, total_pages)
             if progress:
                 progress(total_pages, total_pages)
-        os.replace(tmp_out, dst)   # 原子替换
+        _replace_with_retry(tmp_out, dst)   # 原子替换（含 Windows 独占锁退避重试）
         tmp_out = None
         return total_pages
     finally:

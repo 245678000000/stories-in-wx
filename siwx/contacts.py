@@ -60,6 +60,19 @@ def _fmt_ts(ts: int) -> str:
         return ""
 
 
+def _decode_sys_text(raw: Any) -> str:
+    """解码微信 4.x 系统提示内容（自动处理 zstd 压缩 BLOB）。"""
+    if raw is None:
+        return ""
+    try:
+        from siwx import api_chat
+        return api_chat._decode_content(raw)
+    except Exception:
+        if isinstance(raw, memoryview):
+            raw = raw.tobytes()
+        return raw.decode("utf-8", "ignore") if isinstance(raw, bytes) else str(raw)
+
+
 def _dir_signature(acc: Path) -> tuple:
     """通讯录缓存签名：以 contact.db / sns.db / head_image.db 为主，避免实时消息频繁击穿缓存。"""
     items: list[tuple] = []
@@ -159,7 +172,7 @@ def _scan_peer_anomaly_events(
                 for tn in tables:
                     try:
                         rows = conn.execute(
-                            f'SELECT create_time, message_content FROM "{tn}" WHERE local_type = 10000'
+                            f'SELECT create_time, message_content FROM "{tn}" WHERE local_type IN (10000, 10002)'
                         ).fetchall()
                     except sqlite3.Error:
                         continue
@@ -169,7 +182,7 @@ def _scan_peer_anomaly_events(
                     for ct, mc in rows:
                         if not mc:
                             continue
-                        s = mc.decode("utf-8", "ignore") if isinstance(mc, bytes) else str(mc)
+                        s = _decode_sys_text(mc)
                         ts_i = int(ct or 0)
                         if "开启了朋友验证" in s or "你还不是他（她）朋友" in s or "你还不是他(她)朋友" in s:
                             if ts_i > del_ts:

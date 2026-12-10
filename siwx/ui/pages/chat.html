@@ -157,6 +157,23 @@
   </div>
 </div>
 
+<!-- 合并转发聊天记录独立阅读弹窗 -->
+<div class="c-modal hidden" id="c-record-modal" role="dialog" aria-modal="true" aria-labelledby="c-record-title">
+  <div class="c-modal-card c-modal-wide c-rec-modal-card">
+    <div class="c-modal-head">
+      <div class="c-rec-head-meta">
+        <b id="c-record-title">聊天记录</b>
+        <span id="c-record-sub" class="c-rec-sub"></span>
+      </div>
+      <div class="c-members-ops">
+        <button id="c-record-wx-btn" class="c-action" type="button" title="切到微信客户端缓存未下载的视频或文件">切到微信</button>
+        <button id="c-record-close" class="c-icon-btn" aria-label="关闭">×</button>
+      </div>
+    </div>
+    <div id="c-record-body" class="c-rec-modal-body"></div>
+  </div>
+</div>
+
 <!-- 实时提醒中心弹窗（红包极速强提醒 + 免打扰群关键词哨兵） -->
 <div class="c-modal hidden" id="c-alerts-modal" role="dialog" aria-modal="true" aria-labelledby="c-alerts-title">
   <div class="c-modal-card c-modal-wide c-al-modal-card">

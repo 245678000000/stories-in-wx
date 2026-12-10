@@ -61,7 +61,9 @@ def build_version_json(tag: str, repo: str) -> dict:
         "date": dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%d %H:%M:%S"),
         "notes": notes,
         "assets": {
-            "windows": f"{base}/stories-in-wx-v{version}-windows-x64.exe",
+            "windows": f"{base}/StoriesInWX-v{version}-windows-x64-setup.exe",
+            "windows_setup": f"{base}/StoriesInWX-v{version}-windows-x64-setup.exe",
+            "windows_portable": f"{base}/StoriesInWX-v{version}-windows-x64-portable.zip",
             "macos_dmg": f"{base}/stories-in-wx-v{version}-macos.dmg",
         },
         "sha256": f"{base}/SHA256SUMS.txt",

@@ -58,7 +58,7 @@ def _access_log_t0():
 def _access_log(response):
     try:
         if response.status_code != 404 and not (
-            request.path == "/api/live-sync/status" and response.status_code == 200
+            request.path in ("/api/live-sync/status", "/api/health") and response.status_code == 200
         ):
             ms = (time.perf_counter() - getattr(g, "_siwx_t0", time.perf_counter())) * 1000
             log.detailed("http", f"{request.method} {request.path} "
@@ -169,6 +169,8 @@ from siwx.api_voice import bp as voice_bp  # noqa: E402
 from siwx.api_daily import bp as daily_bp  # noqa: E402
 from siwx.api_alerts import bp as alerts_bp  # noqa: E402
 from siwx.api_contacts import bp as contacts_bp  # noqa: E402
+from siwx.api_pay import bp as pay_bp  # noqa: E402
+from siwx.api_agent_hub import bp as agent_hub_bp  # noqa: E402
 app.register_blueprint(chat_bp)
 app.register_blueprint(settings_bp)
 app.register_blueprint(export_bp)
@@ -185,6 +187,8 @@ app.register_blueprint(voice_bp)
 app.register_blueprint(daily_bp)
 app.register_blueprint(alerts_bp)
 app.register_blueprint(contacts_bp)
+app.register_blueprint(pay_bp)
+app.register_blueprint(agent_hub_bp)
 
 # 插件发现与加载（目录自动发现，逐插件隔离；失败不阻塞启动）
 from siwx.plugins import load_all as _load_plugins  # noqa: E402
@@ -510,23 +514,31 @@ def _run_job(mode: str, db_dir=None, out_dir=None, no_cache=False, workers=None,
                     try:
                         os.listdir(db)
                     except PermissionError:
+                        if sys.platform == "win32":
+                            raise RuntimeError(
+                                "无法读取微信数据库目录（权限不足或文件正被微信进程占用）："
+                                "请检查微信运行权限（若微信以管理员运行，请同样以管理员身份运行本应用），"
+                                "并确认杀软未拦截文件夹访问。"
+                            )
                         raise RuntimeError(
                             "无法读取微信数据库目录（macOS 完全磁盘访问权限已失效）："
-                            "请前往「系统设置 → 隐私与安全性 → 完全磁盘访问权限」，"
+                            "请前往「系统设置 -> 隐私与安全性 -> 完全磁盘访问权限」，"
                             "删除旧的 StoriesInWX 后重新添加并重启应用。"
+                        )
+                    if sys.platform == "win32":
+                        raise RuntimeError(
+                            f"账号 {wxid} 未读取到任何微信数据库文件（请确认数据目录正确，"
+                            "且数据库文件未被微信进程或杀软独占锁定）"
                         )
                     raise RuntimeError(
                         f"账号 {wxid} 未读取到任何微信数据库文件（若在 macOS 上刚更新过应用，"
                         "请在「完全磁盘访问权限」中删除旧条目并重新勾选 StoriesInWX 后重启）"
                     )
-                # macOS/Linux 上优先复用已有密钥库，避免个别无关库缺密钥时反复触发 LLDB 附加阻塞
-                if sys.platform != "win32":
-                    rep = extract.extract_keys_for_dir(db, _log,
-                                                       entries=entries, use_memory=False)
-                    if rep["verified"] == 0:
-                        rep = extract.extract_keys_for_dir(db, _log,
-                                                           entries=entries, use_memory=True)
-                else:
+                # 全平台增量同步优先复用已有密钥库（use_memory=False），仅在缺密钥时才扫内存，
+                # 避免 Windows 因个别无关库无密钥导致每次同步重跑全内存扫描、macOS 反复附加 LLDB。
+                rep = extract.extract_keys_for_dir(db, _log,
+                                                   entries=entries, use_memory=False)
+                if rep["verified"] == 0:
                     rep = extract.extract_keys_for_dir(db, _log,
                                                        entries=entries, use_memory=True)
                 _log(f"[sync] {wxid}: 密钥 {rep['verified']}/{rep['total_salts']}")
@@ -893,6 +905,17 @@ def _scan_status_snapshot() -> dict:
     return {"accounts": accounts, "stored_salts": len(store),
             # 同名账号冲突：多个 db_dir 共用 output/<wxid>/，解密会互相覆盖
             "conflicts": find_account_conflicts(all_dirs)}
+
+
+@app.get("/api/health")
+def api_health():
+    """零磁盘扫描、零锁的毫秒探活接口（供原生 WebView2 壳与单实例探活使用）。"""
+    from siwx import __version__ as _ver
+    return jsonify({
+        "ok": True,
+        "pid": os.getpid(),
+        "version": _ver,
+    })
 
 
 @app.get("/api/status")
@@ -1496,8 +1519,8 @@ def api_live_sync_config():
 
 @app.post("/api/live-sync/poke")
 def api_live_sync_poke():
-    """窗口回到前台时即时探测一次变动，返回最新状态。"""
-    status = _live_sync.poke()
+    """窗口回到前台时非阻塞唤醒后台同步循环并立即返回当前状态。"""
+    status = _live_sync.poke_async()
     return jsonify(status)
 
 
@@ -1551,10 +1574,43 @@ def _start_auto_sync_scheduler() -> None:
     threading.Thread(target=_loop, name="siwx-auto-sync", daemon=True).start()
 
 
+def _serve_wsgi(host: str, port: int) -> None:
+    """运行生产级多线程 WSGI 服务（优先 waitress，未安装时优雅回退 Flask 内置服务）。
+
+    彻底摒弃全局 redirect_stdout/stderr(io.StringIO())（避免无界内存泄漏与多线程竞争）：
+    Waitress 通过 _quiet=True 静默运行；Windows GUI 无控制台时确保标准流不为 None 即可。
+    """
+    if sys.stdout is None:
+        try:
+            sys.stdout = open(os.devnull, "w", encoding="utf-8")
+        except OSError:
+            pass
+    if sys.stderr is None:
+        try:
+            sys.stderr = open(os.devnull, "w", encoding="utf-8")
+        except OSError:
+            pass
+
+    try:
+        import waitress
+    except ImportError:
+        log.detailed("server", "未安装 waitress，回退使用 Flask 内置 threaded 服务器")
+        app.run(host=host, port=port, threaded=True,
+                debug=False, use_reloader=False)
+        return
+
+    waitress.serve(
+        app,
+        host=host,
+        port=port,
+        threads=12,
+        channel_timeout=60,
+        _quiet=True,
+    )
+
+
 def _start_background_services(host: str, port: int, trust_lan: bool = False) -> threading.Thread:
-    """启动全部后台调度（自动同步、定时日报、近实时同步）与静默 Flask 服务线程。"""
-    import contextlib as _cl
-    import io
+    """启动全部后台调度（自动同步、定时日报、近实时同步）与静默 WSGI 服务线程。"""
     import logging
 
     _BOUND["host"] = host
@@ -1587,22 +1643,24 @@ def _start_background_services(host: str, port: int, trust_lan: bool = False) ->
         return False
 
     _live_sync.start(is_busy=_is_heavy_busy, on_updated=_invalidate_status_scan)
+    try:
+        from siwx import agent_hub as _agent_hub
+        _agent_hub.start_hub_on_boot()
+    except Exception as _e:
+        log.warn("agent-hub", f"Agent Hub 启动失败: {_e}")
 
     def _run_flask():
         # 自动更新重启时旧进程还占着端口：先探活等它退出再绑定，
-        # 否则新进程的 Flask 线程直接 EADDRINUSE 死掉。最多等 ~30s。
+        # 否则新进程的 WSGI 线程直接 EADDRINUSE 死掉。最多等 ~30s。
         import socket as _socket
         deadline = time.time() + 30
         while time.time() < deadline:
             try:
                 with _socket.create_connection((host, port), timeout=0.5):
-                    time.sleep(0.5)  # 端口仍被监听 → 等旧进程退出
+                    time.sleep(0.5)  # 端口仍被监听 -> 等旧进程退出
             except OSError:
                 break  # 连不上 = 端口已释放
-        with _cl.redirect_stdout(io.StringIO()), \
-             _cl.redirect_stderr(io.StringIO()):
-            app.run(host=host, port=port, threaded=True,
-                    debug=False, use_reloader=False)
+        _serve_wsgi(host, port)
 
     server_thread = threading.Thread(target=_run_flask, name="siwx-flask", daemon=True)
     server_thread.start()
@@ -1641,25 +1699,52 @@ def run_desktop_server(host: str = "127.0.0.1", port: int | None = None) -> int:
         return 1
 
 
+def _should_use_interactive_tui() -> bool:
+    """判定 serve 模式是否应启用交互式 TUI 状态栏（原生壳与非 TTY 日志重定向下禁用）。"""
+    if os.environ.get("SIWX_NATIVE_SHELL") == "1":
+        return False
+    stdout = sys.stdout
+    if stdout is None:
+        return False
+    try:
+        return bool(getattr(stdout, "isatty", lambda: False)())
+    except Exception:
+        return False
+
+
 def run_server(host="127.0.0.1", port=8787, open_browser=True,
                trust_lan=False) -> None:
-    """serve 模式：rich TUI 状态栏 + 日志流，Flask 完全静默。
+    """serve 模式：交互终端启用 rich TUI 状态栏；原生壳/非 TTY 下静默运行并阻塞主线程。
 
     trust_lan：绑定非回环地址时必须由 CLI 显式确认（审计 S2）——局域网内
     任何设备都能无凭证触发导出等操作，需用户知情方可开启。"""
+    url = f"http://{host}:{port}"
+
+    if not _should_use_interactive_tui():
+        server_thread = _start_background_services(host, port, trust_lan=trust_lan)
+        log.info("server", f"后台服务已启动 {url} (pid={os.getpid()}, non-tty)")
+        if open_browser:
+            threading.Timer(0.8, lambda: webbrowser.open(url)).start()
+        try:
+            # 周期性短 timeout join，保证 Windows/POSIX 上收到中断信号时主线程可及时退出
+            while server_thread.is_alive():
+                server_thread.join(timeout=1.0)
+        except KeyboardInterrupt:
+            log.info("server", "收到停止信号，正在退出后台服务")
+        return
+
     from siwx import media, tui, keystore
 
     tui.banner()
-    tui.log(f"控制台 http://{host}:{port} · 按 Ctrl+C 停止")
+    tui.log(f"控制台 {url} · 按 Ctrl+C 停止")
 
-    # 媒体解密事件 → 结构化轨（默认实现已走 logger.detailed）+ TUI 实时流
+    # 媒体解密事件 -> 结构化轨（默认实现已走 logger.detailed）+ TUI 实时流
     _base_event = media.event
     media.event = lambda msg: (_base_event(msg), tui.log(msg))
 
     _start_background_services(host, port, trust_lan=trust_lan)
 
     # URL 打开
-    url = f"http://{host}:{port}"
     if open_browser:
         threading.Timer(0.8, lambda: webbrowser.open(url)).start()
 

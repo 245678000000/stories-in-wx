@@ -11,6 +11,14 @@
   border-radius: var(--radius-lg);
   box-shadow: var(--shadow-sm);
 }
+html.mac-app .dr-page,
+html.desktop-app .dr-page,
+html.win-app .dr-page {
+  height: calc(100vh - 50px);
+}
+@media (max-height: 700px) {
+  .dr-page { min-height: 460px; }
+}
 
 /* ── 顶部子导航与定时引导条 ── */
 .dr-topbar {
@@ -157,6 +165,7 @@
   flex: 1;
   min-height: 0;
   overflow-y: auto;
+  scrollbar-gutter: stable;
   padding: 0 10px 14px;
   display: flex;
   flex-direction: column;
@@ -251,6 +260,7 @@
   flex: 1;
   min-height: 0;
   overflow-y: auto;
+  scrollbar-gutter: stable;
   padding: 20px 26px 28px;
   display: flex;
   flex-direction: column;
@@ -1147,18 +1157,30 @@
   max-width: 100%;
 }
 
-/* 响应式折叠（小窗兼容） */
-@media (max-width: 1260px) {
-  .dr-studio { grid-template-columns: 212px minmax(0, 1fr) 224px; }
+/* 响应式折叠（中屏/窄屏/矮屏兼容，避免右栏静默消失与底栏被顶出视口） */
+@media (max-width: 1320px) {
+  .dr-studio { grid-template-columns: 208px minmax(0, 1fr) 220px; }
+  .dr-mid-scroll { padding: 16px 18px 24px; }
   .dr-engine-tip { display: none; }
 }
 @media (max-width: 1080px) {
-  .dr-studio { grid-template-columns: 216px minmax(0, 1fr); }
-  .dr-col-right { display: none; }
+  .dr-studio { grid-template-columns: 212px minmax(0, 1fr); overflow-y: auto; }
+  .dr-col-right {
+    grid-column: 1 / -1;
+    border-left: 0;
+    border-top: 1px solid var(--line);
+    max-height: 300px;
+    overflow-y: auto;
+  }
+}
+@media (max-width: 900px) {
+  /* 侧栏转为顶部横向条后扣除顶栏高度，确保生成区永不被顶出视口 */
+  .dr-page { height: calc(100vh - 152px); min-height: 440px; }
 }
 @media (max-width: 820px) {
   .dr-studio { grid-template-columns: 1fr; overflow-y: auto; }
   .dr-col-left { max-height: 240px; border-right: 0; border-bottom: 1px solid var(--line); }
+  .dr-col-right { grid-column: auto; max-height: none; }
   .dr-type-grid,
   .dr-section-grid,
   .dr-sched-grid,

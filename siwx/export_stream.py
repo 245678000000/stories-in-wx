@@ -10,6 +10,7 @@ import heapq
 import hashlib
 import json
 import sqlite3
+from datetime import datetime
 from pathlib import Path
 
 from siwx import logger
@@ -256,9 +257,21 @@ def stream_export_json(path: Path, session: dict, msg_iter, progress=None):
     return count
 
 
+def _safe_fmt_ts(ts, fmt: str = "%Y-%m-%d %H:%M:%S", fallback: str = "未知时间") -> str:
+    """安全格式化时间戳，防御 Windows MSVCRT 遇零值/负值/超大值抛 OSError/ValueError/OverflowError。"""
+    if ts is None:
+        return fallback
+    try:
+        val = int(ts)
+        if val <= 0:
+            return fallback
+        return datetime.fromtimestamp(val).strftime(fmt)
+    except (OSError, ValueError, OverflowError, TypeError):
+        return fallback
+
+
 def stream_export_txt(path: Path, session: dict, msg_iter, progress=None):
     """流式导出 TXT。"""
-    from datetime import datetime
     with open(path, "w", encoding="utf-8") as f:
         f.write(f"聊天记录：{session['displayName']}（{session['type']}）\n")
         # 元数据遍（run_export 第一遍扫描）早已统计出条数，回填而非"未知"
@@ -268,7 +281,7 @@ def stream_export_txt(path: Path, session: dict, msg_iter, progress=None):
         count = 0
         for msg in msg_iter:
             who = "我" if msg["isSend"] else msg["senderDisplayName"]
-            ts = datetime.fromtimestamp(msg['createTime']).strftime('%Y-%m-%d %H:%M:%S')
+            ts = _safe_fmt_ts(msg.get("createTime"), "%Y-%m-%d %H:%M:%S", "未知时间")
             media = f" [媒体: {msg['mediaFile']}]" if msg.get("mediaFile") else ""
             f.write(f"[{ts}] {who}: {msg['content']}{media}\n")
             count += 1
@@ -284,14 +297,13 @@ def stream_export_csv(path: Path, msg_iter, progress=None):
     截断只会静默丢消息正文；需要限制长度的格式（HTML/SQLite/XLSX）各自
     用命名常量并在 manifest["truncated"] 里留痕。"""
     import csv
-    from datetime import datetime
     with open(path, "w", encoding="utf-8-sig", newline="") as f:
         w = csv.writer(f)
         w.writerow(["localId", "时间", "类型", "发送者", "是否自己", "内容", "媒体文件"])
         count = 0
         for msg in msg_iter:
             w.writerow([msg["localId"],
-                        datetime.fromtimestamp(msg["createTime"]).strftime("%Y-%m-%d %H:%M:%S"),
+                        _safe_fmt_ts(msg.get("createTime"), "%Y-%m-%d %H:%M:%S", ""),
                         msg["typeName"], msg["senderDisplayName"],
                         msg["isSend"], msg["content"],
                         msg.get("mediaFile") or ""])
@@ -303,13 +315,12 @@ def stream_export_csv(path: Path, msg_iter, progress=None):
 
 def stream_export_md(path: Path, session: dict, msg_iter, progress=None):
     """流式导出 Markdown。"""
-    from datetime import datetime
     with open(path, "w", encoding="utf-8") as f:
         f.write(f"# 聊天记录：{session['displayName']}\n\n")
         f.write(f"- 导出时间：{datetime.now():%Y-%m-%d %H:%M:%S}\n\n---\n\n")
         count, last_day = 0, ""
         for msg in msg_iter:
-            day = datetime.fromtimestamp(msg["createTime"]).strftime("%Y-%m-%d")
+            day = _safe_fmt_ts(msg.get("createTime"), "%Y-%m-%d", "未知日期")
             if day != last_day:
                 f.write(f"## {day}\n\n")
                 last_day = day
@@ -317,7 +328,8 @@ def stream_export_md(path: Path, session: dict, msg_iter, progress=None):
             body = msg["content"].replace("\n", "  \n")
             if msg.get("mediaFile"):
                 body += f"  \n[媒体文件]({msg['mediaFile']})"
-            f.write(f"**{who}** `{datetime.fromtimestamp(msg['createTime']):%H:%M:%S}`：{body}\n\n")
+            hms = _safe_fmt_ts(msg.get("createTime"), "%H:%M:%S", "--:--:--")
+            f.write(f"**{who}** `{hms}`：{body}\n\n")
             count += 1
             if count % 500 == 0 and progress:
                 progress(0, f"已写入 {count} 条…")

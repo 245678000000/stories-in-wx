@@ -15,6 +15,8 @@ from __future__ import annotations
 
 import json
 import os
+import queue
+import sys
 import threading
 import time
 from pathlib import Path
@@ -33,11 +35,23 @@ DEFAULT_DEBOUNCE_SECONDS = 1.5
 FAST_POLL_SECONDS = 0.5
 FAST_DEBOUNCE_SECONDS = 0.3
 _POKE_MIN_INTERVAL = 0.8  # 防止前端短时间连续 focus 触发重复探测
+# 单库失败冷却退避（秒）：避免 Windows NTFS 独占锁等导致每 2s 无限重解死循环
+FAIL_COOLDOWN_BASE_SECONDS = 15.0
+FAIL_COOLDOWN_MAX_SECONDS = 30.0
 
 _state_lock = threading.Lock()
 _sync_lock = threading.Lock()
 _wake_event = threading.Event()
 _started = False
+_poke_immediate = False
+
+# 单库失败冷却表：{(wxid, rel): (consecutive_fails, next_retry_mono)}
+_fail_cooldowns: dict[tuple[str, str], tuple[int, float]] = {}
+
+# 后置重回调异步队列（防撤回、实时提醒、朋友圈归档、支付预算预警等不占 _sync_lock）
+_post_queue: "queue.Queue[tuple[str, list[str], bool, bool]]" = queue.Queue(maxsize=64)
+_post_worker_lock = threading.Lock()
+_post_worker_started = False
 
 # 运行时状态（全部通过 get_status() 返回副本）
 _state = {
@@ -303,6 +317,138 @@ def bump_rev(kinds: set[str] | None = None, accounts: list[str] | None = None) -
         return int(_state["rev"])
 
 
+def _permission_denied_message() -> str:
+    """按平台返回准确的数据库读取权限错误提示，绝不在 Windows 上串台 macOS 文案。"""
+    if sys.platform == "win32":
+        return (
+            "无法读取微信数据库目录（权限不足或文件正被微信进程占用）："
+            "请确认微信运行权限（若微信以管理员运行，请以管理员身份运行本应用），"
+            "并检查杀毒软件是否拦截了文件夹访问"
+        )
+    if sys.platform == "darwin":
+        return "无法读取微信数据库目录（macOS 完全磁盘访问权限不足）：请前往系统设置重新勾选 StoriesInWX 后重启"
+    return "无法读取微信数据库目录（权限不足）：请检查微信数据目录的读取权限"
+
+
+def _is_in_cooldown(wxid: str, rel: str, now_m: float | None = None) -> bool:
+    """判断某个库是否处于失败冷却期内。"""
+    now = time.monotonic() if now_m is None else now_m
+    with _state_lock:
+        rec = _fail_cooldowns.get((wxid, rel))
+        if rec is None:
+            return False
+        return now < rec[1]
+
+
+def _mark_db_failed(wxid: str, rel: str, reason: str = "") -> float:
+    """记录单库失败并设置 15~30s 退避冷却，防止每 2 秒死循环重解。"""
+    now_m = time.monotonic()
+    with _state_lock:
+        prev_fails = _fail_cooldowns.get((wxid, rel), (0, 0.0))[0]
+        fails = prev_fails + 1
+        backoff = min(FAIL_COOLDOWN_MAX_SECONDS, FAIL_COOLDOWN_BASE_SECONDS * (1.5 ** (fails - 1)))
+        _fail_cooldowns[(wxid, rel)] = (fails, now_m + backoff)
+    _slog.detailed(
+        "live-sync",
+        f"单库 {wxid}/{rel} 同步失败（第 {fails} 次），进入 {backoff:.0f}s 冷却退避"
+        + (f" ({reason})" if reason else ""),
+    )
+    return backoff
+
+
+def _clear_db_cooldown(wxid: str, rel: str) -> None:
+    with _state_lock:
+        _fail_cooldowns.pop((wxid, rel), None)
+
+
+def _run_post_sync_task(wxid: str, ok_rels: list[str], is_first: bool, is_initial_cached: bool) -> None:
+    """在独立后台工作线程中串行执行后置引擎回调，不占用 _sync_lock。"""
+    if ok_rels:
+        # 纯本地只读留痕：顺带扫描近期新消息防撤回 & 联系人变动快照
+        try:
+            from siwx import watch_history
+            watch_history.on_sync_updated(wxid, ok_rels)
+        except Exception:
+            pass
+        # 实时提醒中心：定向扫描本次刚更新分片中的新红包与关键词命中
+        try:
+            from siwx import live_alerts
+            live_alerts.on_sync_updated(wxid, ok_rels, is_initial=is_first)
+        except Exception:
+            pass
+        # 朋友圈永久留档监控：sns.db 更新时增量保存关注好友动态并抢存原图
+        try:
+            from siwx import sns_archive
+            sns_archive.on_sync_updated(wxid, ok_rels, is_initial=is_first)
+        except Exception:
+            pass
+        # 微信支付账单监控：biz_message/message/general 更新时刷新并检查预算预警
+        try:
+            from siwx import pay_ledger
+            pay_ledger.on_sync_updated(wxid, ok_rels, is_initial=is_first)
+        except Exception:
+            pass
+    elif is_initial_cached:
+        # 首次启动即便全部命中缓存，也静默建立一次防撤回近期指纹与联系人基线
+        try:
+            from siwx import watch_history
+            watch_history.on_sync_updated(wxid, ["message/init.db", "contact/contact.db"])
+        except Exception:
+            pass
+        try:
+            from siwx import live_alerts
+            live_alerts.init_account_watermark(wxid)
+        except Exception:
+            pass
+        try:
+            from siwx import sns_archive
+            sns_archive.on_sync_updated(wxid, ["sns/sns.db"], is_initial=True)
+        except Exception:
+            pass
+
+
+def _post_worker_loop() -> None:
+    while True:
+        item = _post_queue.get()
+        try:
+            wxid, ok_rels, is_first, is_initial_cached = item
+            _run_post_sync_task(wxid, ok_rels, is_first, is_initial_cached)
+        except Exception as e:
+            _slog.detailed("live-sync", f"后置回调执行异常: {e}")
+        finally:
+            _post_queue.task_done()
+
+
+def _ensure_post_worker() -> None:
+    global _post_worker_started
+    with _post_worker_lock:
+        if _post_worker_started:
+            return
+        _post_worker_started = True
+        t = threading.Thread(target=_post_worker_loop, name="siwx-live-sync-post", daemon=True)
+        t.start()
+
+
+def _dispatch_post_callbacks(tasks: list[tuple[str, list[str], bool, bool]]) -> None:
+    """将后置重回调异步投递到后台工作线程（队列满时丢弃最旧一条防阻塞）。"""
+    if not tasks:
+        return
+    _ensure_post_worker()
+    for task in tasks:
+        try:
+            _post_queue.put_nowait(task)
+        except queue.Full:
+            try:
+                _post_queue.get_nowait()
+                _post_queue.task_done()
+            except queue.Empty:
+                pass
+            try:
+                _post_queue.put_nowait(task)
+            except queue.Full:
+                pass
+
+
 def _record_error(msg: str, permission_denied: bool = False) -> None:
     with _state_lock:
         _state["last_error"] = msg
@@ -333,6 +479,7 @@ def check_once(debounce: bool = True, force_initial: bool = False) -> dict:
         # 已有同步在跑，不重入、不阻塞请求
         return get_status()
 
+    post_tasks: list[tuple[str, list[str], bool, bool]] = []
     try:
         wechat_online = bool(find_wechat_pids())
         with _state_lock:
@@ -355,10 +502,11 @@ def check_once(debounce: bool = True, force_initial: bool = False) -> dict:
                 _state["last_check_at"] = int(time.time())
             return get_status()
 
-        # 第一遍轻量 stat：找出哪些账号的哪些 .db 相对上次快照有变动
+        # 第一遍轻量 stat：找出哪些账号的哪些 .db 相对上次快照有变动（跳过失败冷却期内的库）
         pending: list[tuple[str, str, dict[str, tuple[int, int, int, int]], list[str], bool]] = []
         any_perm_denied = False
         any_readable = False
+        now_m = time.monotonic()
 
         for wxid, db_dir in dirs:
             snap, perm_denied = scan_db_snapshot(db_dir)
@@ -373,18 +521,21 @@ def check_once(debounce: bool = True, force_initial: bool = False) -> dict:
             if is_first:
                 # 首启基线：全量交由 decrypt_dir(use_cache=True) 极速核对一次（未变库毫秒跳过），
                 # 把重启期间或启动前的新消息立刻补齐，同时建立快照基线
-                changed_rels = sorted(snap.keys())
+                changed_rels = [
+                    rel for rel in sorted(snap.keys())
+                    if not _is_in_cooldown(wxid, rel, now_m)
+                ]
             else:
-                changed_rels = sorted(
-                    rel for rel, sig in snap.items()
-                    if prev.get(rel) != sig
-                )
+                changed_rels = [
+                    rel for rel, sig in sorted(snap.items())
+                    if prev.get(rel) != sig and not _is_in_cooldown(wxid, rel, now_m)
+                ]
             if changed_rels:
                 pending.append((wxid, db_dir, snap, changed_rels, is_first))
 
         if any_perm_denied and not any_readable:
             _record_error(
-                "无法读取微信数据库目录（macOS 完全磁盘访问权限不足）：请前往系统设置重新勾选 StoriesInWX 后重启",
+                _permission_denied_message(),
                 permission_denied=True,
             )
             return get_status()
@@ -405,6 +556,7 @@ def check_once(debounce: bool = True, force_initial: bool = False) -> dict:
                 return get_status()
             # 重新 stat，把防抖期间顺带变化的其他库也合并进来
             refreshed: list[tuple[str, str, dict[str, tuple[int, int, int, int]], list[str], bool]] = []
+            now_m2 = time.monotonic()
             for wxid, db_dir, old_snap, _old_rels, is_first in pending:
                 snap2, perm2 = scan_db_snapshot(db_dir)
                 if perm2 and not snap2:
@@ -413,12 +565,15 @@ def check_once(debounce: bool = True, force_initial: bool = False) -> dict:
                     continue
                 prev = _snapshots.get(wxid)
                 if is_first or prev is None:
-                    rels2 = sorted(snap2.keys())
+                    rels2 = [
+                        rel for rel in sorted(snap2.keys())
+                        if not _is_in_cooldown(wxid, rel, now_m2)
+                    ]
                 else:
-                    rels2 = sorted(
-                        rel for rel, sig in snap2.items()
-                        if prev.get(rel) != sig
-                    )
+                    rels2 = [
+                        rel for rel, sig in sorted(snap2.items())
+                        if prev.get(rel) != sig and not _is_in_cooldown(wxid, rel, now_m2)
+                    ]
                 if rels2:
                     refreshed.append((wxid, db_dir, snap2, rels2, is_first))
             pending = refreshed
@@ -444,21 +599,30 @@ def check_once(debounce: bool = True, force_initial: bool = False) -> dict:
                     e = _build_entry(db_dir, rel)
                     if e is not None:
                         entries.append(e)
+                    else:
+                        # 读不到页头（如正被微信独占锁定）时置冷却，避免每 2 秒反复撞锁
+                        _mark_db_failed(wxid, rel, "page1不可读")
                 if not entries:
-                    # 无可读实体，但快照需保持原样等下次检查
+                    # 无可读实体，但快照需保持原样等冷却结束后再检查
                     continue
 
                 out_dir = str(_paths.out_root() / wxid)
                 # 仅 1~2 个库变动时优先单/少线程，降低进程池拉起延迟
                 workers = 1 if len(entries) <= 2 else min(4, len(entries))
-                dec = extract.decrypt_dir(
-                    db_dir,
-                    out_dir,
-                    log=_silent_log,
-                    entries=entries,
-                    workers=workers,
-                    use_cache=True,
-                )
+                try:
+                    dec = extract.decrypt_dir(
+                        db_dir,
+                        out_dir,
+                        log=_silent_log,
+                        entries=entries,
+                        workers=workers,
+                        use_cache=True,
+                    )
+                except Exception as dec_err:
+                    for e in entries:
+                        _mark_db_failed(wxid, e.rel, f"{type(dec_err).__name__}: {dec_err}")
+                    _slog.warn("live-sync", f"定向解密 {wxid} 异常，相关库已冷却: {dec_err}")
+                    continue
 
                 # 解密完成后按实际结果更新快照：
                 # 若某库在解密窗口期又被微信写入导致 stat 改变，不推进该库快照，留给下一拍补齐
@@ -474,13 +638,18 @@ def check_once(debounce: bool = True, force_initial: bool = False) -> dict:
                     if st_name == "ok":
                         ok_rels.append(rel)
                     if st_name in ("ok", "cached", "skipped", "conflict"):
+                        _clear_db_cooldown(wxid, rel)
                         now_sig = _stat_one_db(Path(db_dir) / rel)
                         if now_sig is not None and now_sig == snap.get(rel):
                             base_snap[rel] = now_sig
                         else:
                             # 解密期间文件再次变化：回退快照确保下一轮立即重解
                             base_snap.pop(rel, None)
-                    # status == "failed" 不更新该 rel 快照，允许下一轮重试
+                    elif st_name == "failed":
+                        # 失败库（如 NTFS os.replace 独占锁）不推进快照，但记录单库冷却时间（15~30s），
+                        # 杜绝每 2 秒无限重解死循环
+                        base_snap.pop(rel, None)
+                        _mark_db_failed(wxid, rel, str(fitem.get("error") or "decrypt_failed"))
 
                 _snapshots[wxid] = base_snap
 
@@ -490,41 +659,9 @@ def check_once(debounce: bool = True, force_initial: bool = False) -> dict:
                     for rel in ok_rels:
                         changed_dbs_all.append(rel)
                         affected_kinds.update(_classify_rel(rel))
-                    # 纯本地只读留痕：顺带扫描近期新消息防撤回 & 联系人变动快照
-                    try:
-                        from siwx import watch_history
-                        watch_history.on_sync_updated(wxid, ok_rels)
-                    except Exception:
-                        pass
-                    # 实时提醒中心：定向扫描本次刚更新分片中的新红包与关键词命中
-                    try:
-                        from siwx import live_alerts
-                        live_alerts.on_sync_updated(wxid, ok_rels, is_initial=is_first)
-                    except Exception:
-                        pass
-                    # 朋友圈永久留档监控：sns.db 更新时增量保存关注好友动态并抢存原图
-                    try:
-                        from siwx import sns_archive
-                        sns_archive.on_sync_updated(wxid, ok_rels, is_initial=is_first)
-                    except Exception:
-                        pass
+                    post_tasks.append((wxid, list(ok_rels), is_first, False))
                 elif is_first:
-                    # 首次启动即便全部命中缓存，也静默建立一次防撤回近期指纹与联系人基线
-                    try:
-                        from siwx import watch_history
-                        watch_history.on_sync_updated(wxid, ["message/init.db", "contact/contact.db"])
-                    except Exception:
-                        pass
-                    try:
-                        from siwx import live_alerts
-                        live_alerts.init_account_watermark(wxid)
-                    except Exception:
-                        pass
-                    try:
-                        from siwx import sns_archive
-                        sns_archive.on_sync_updated(wxid, ["sns/sns.db"], is_initial=True)
-                    except Exception:
-                        pass
+                    post_tasks.append((wxid, [], True, True))
         finally:
             with _state_lock:
                 _state["syncing"] = False
@@ -555,7 +692,7 @@ def check_once(debounce: bool = True, force_initial: bool = False) -> dict:
             _slog.info(
                 "live-sync",
                 f"实时增量同步完成: {total_ok} 个库更新 ({', '.join(changed_dbs_all[:4])})"
-                f" → rev={_state['rev']}",
+                f" -> rev={_state['rev']}",
             )
         else:
             _clear_error()
@@ -563,7 +700,7 @@ def check_once(debounce: bool = True, force_initial: bool = False) -> dict:
         return get_status()
     except PermissionError:
         _record_error(
-            "无法读取微信数据库目录（macOS 完全磁盘访问权限不足）：请前往系统设置重新勾选 StoriesInWX 后重启",
+            _permission_denied_message(),
             permission_denied=True,
         )
         return get_status()
@@ -573,10 +710,36 @@ def check_once(debounce: bool = True, force_initial: bool = False) -> dict:
         return get_status()
     finally:
         _sync_lock.release()
+        # 释放 _sync_lock 后再异步派发重回调，确保预算预警/归档/防撤回绝不阻塞同步锁
+        if post_tasks:
+            _dispatch_post_callbacks(post_tasks)
+
+
+def wake(immediate: bool = False) -> None:
+    """非阻塞唤醒后台同步守护循环。"""
+    global _poke_immediate
+    if immediate:
+        with _state_lock:
+            _poke_immediate = True
+    _wake_event.set()
+
+
+def poke_async() -> dict:
+    """切回应用窗口时的非阻塞唤醒入口：立即唤醒后台同步循环并返回当前状态 JSON。"""
+    global _last_poke_mono
+    with _state_lock:
+        if not _state["enabled"]:
+            return get_status()
+    now_m = time.monotonic()
+    if now_m - _last_poke_mono < _POKE_MIN_INTERVAL:
+        return get_status()
+    _last_poke_mono = now_m
+    wake(immediate=True)
+    return get_status()
 
 
 def poke() -> dict:
-    """切回应用窗口时触发的即时探测（带 0.8s 节流，跳过防抖）。"""
+    """切回应用窗口时触发的即时探测（带 0.8s 节流，跳过防抖；供同步调用方兼容）。"""
     global _last_poke_mono
     with _state_lock:
         if not _state["enabled"]:
@@ -590,6 +753,7 @@ def poke() -> dict:
 
 def _loop() -> None:
     """后台实时监听守护循环。"""
+    global _poke_immediate
     # 启动后稍等 1.2s 让 Flask 端口优先完成监听，随即执行一次首启基线补齐
     _wake_event.wait(1.2)
     _wake_event.clear()
@@ -619,8 +783,11 @@ def _loop() -> None:
 
         with _state_lock:
             if not _state["enabled"]:
+                _poke_immediate = False
                 continue
-        check_once(debounce=True)
+            immediate = _poke_immediate
+            _poke_immediate = False
+        check_once(debounce=(not immediate))
 
 
 def start(
@@ -658,7 +825,7 @@ def start(
 
 def _reset_for_tests() -> None:
     """仅供单元测试重置内部状态。"""
-    global _last_poke_mono
+    global _last_poke_mono, _poke_immediate
     with _state_lock:
         _state.update({
             "enabled": True,
@@ -679,6 +846,9 @@ def _reset_for_tests() -> None:
             "fast_mode": False,
             "alert_rev": 0,
         })
+        _fail_cooldowns.clear()
+        _poke_immediate = False
     _snapshots.clear()
     _initial_synced.clear()
     _last_poke_mono = 0.0
+    _wake_event.clear()

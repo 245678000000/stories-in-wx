@@ -1,4 +1,5 @@
 """全自动目录发现：跨平台扫描 xwechat_files/*/db_storage。"""
+import ctypes
 import json
 import os
 import platform
@@ -235,33 +236,196 @@ def find_wechat_pids():
     return pids
 
 
+DRIVE_FIXED = 3  # Windows GetDriveTypeW: 本地固定硬盘
+
+
+def _win_fixed_drives() -> list[Path]:
+    """仅返回 Windows 本地固定硬盘（DRIVE_FIXED=3），彻底跳过网络盘/休眠外接盘/光驱。"""
+    drives: list[Path] = []
+    try:
+        kernel32 = ctypes.windll.kernel32
+        try:
+            kernel32.GetLogicalDrives.argtypes = []
+            kernel32.GetLogicalDrives.restype = ctypes.c_uint32
+            kernel32.GetDriveTypeW.argtypes = [ctypes.c_wchar_p]
+            kernel32.GetDriveTypeW.restype = ctypes.c_uint32
+        except (AttributeError, TypeError):
+            pass
+        mask = int(kernel32.GetLogicalDrives() or 0)
+        for idx, letter in enumerate(string.ascii_uppercase):
+            if not (mask & (1 << idx)):
+                continue
+            root_str = f"{letter}:\\"
+            try:
+                if int(kernel32.GetDriveTypeW(root_str)) == DRIVE_FIXED:
+                    drives.append(Path(root_str))
+            except Exception:
+                continue
+        if drives:
+            return drives
+    except Exception as e:
+        _slog.detailed("discover", f"枚举 Windows 固定盘符失败，回退系统盘: {type(e).__name__}: {e}")
+    sys_drive = (os.environ.get("SystemDrive") or "C:").rstrip("\\/")
+    return [Path(f"{sys_drive}\\")]
+
+
+def _win_documents_dir() -> Path | None:
+    """获取 Windows 当前用户的真实「文档」目录（支持文档目录迁移到非 C 盘）。"""
+    # 1. 首选 SHGetKnownFolderPath(FOLDERID_Documents)
+    try:
+        class _GUID(ctypes.Structure):
+            _fields_ = [
+                ("Data1", ctypes.c_uint32),
+                ("Data2", ctypes.c_uint16),
+                ("Data3", ctypes.c_uint16),
+                ("Data4", ctypes.c_ubyte * 8),
+            ]
+
+        folder_id_docs = _GUID(
+            0xFDD39AD0, 0x238F, 0x46AF,
+            (ctypes.c_ubyte * 8)(0xAD, 0xB4, 0x6C, 0x85, 0x48, 0x03, 0x69, 0xC7),
+        )
+        shell32 = ctypes.windll.shell32
+        ole32 = ctypes.windll.ole32
+        try:
+            shell32.SHGetKnownFolderPath.argtypes = [
+                ctypes.POINTER(_GUID), ctypes.c_uint32, ctypes.c_void_p,
+                ctypes.POINTER(ctypes.c_wchar_p),
+            ]
+            shell32.SHGetKnownFolderPath.restype = ctypes.c_long
+            ole32.CoTaskMemFree.argtypes = [ctypes.c_void_p]
+            ole32.CoTaskMemFree.restype = None
+        except (AttributeError, TypeError):
+            pass
+
+        p_path = ctypes.c_wchar_p()
+        hr = int(shell32.SHGetKnownFolderPath(
+            ctypes.byref(folder_id_docs), 0, None, ctypes.byref(p_path)
+        ))
+        try:
+            if hr == 0 and p_path.value:
+                return Path(p_path.value)
+        finally:
+            if p_path.value:
+                try:
+                    ole32.CoTaskMemFree(p_path)
+                except Exception:
+                    pass
+    except Exception:
+        pass
+
+    # 2. 次选注册表 User Shell Folders\Personal
+    try:
+        import winreg
+        with winreg.OpenKey(
+            winreg.HKEY_CURRENT_USER,
+            r"Software\Microsoft\Windows\CurrentVersion\Explorer\User Shell Folders",
+        ) as key:
+            raw, _ = winreg.QueryValueEx(key, "Personal")
+            if raw:
+                expanded = os.path.expandvars(str(raw).strip())
+                if expanded:
+                    return Path(expanded)
+    except Exception:
+        pass
+
+    # 3. 兜底 USERPROFILE\Documents
+    up = os.environ.get("USERPROFILE", "")
+    if up:
+        return Path(up) / "Documents"
+    return None
+
+
+def _win_registry_wechat_dirs(doc_dir: Path | None = None) -> list[Path]:
+    """从 Windows 注册表读取微信 4.x/3.x 自定义存储目录候选。"""
+    out: list[Path] = []
+    try:
+        import winreg
+    except ImportError:
+        return out
+
+    reg_paths = (r"Software\Tencent\Weixin", r"Software\Tencent\WeChat")
+    for subkey in reg_paths:
+        try:
+            with winreg.OpenKey(winreg.HKEY_CURRENT_USER, subkey) as key:
+                # FileSavePath 是用户在微信设置中配置的自定义文件管理位置
+                try:
+                    val, _ = winreg.QueryValueEx(key, "FileSavePath")
+                    raw = str(val or "").strip()
+                    if raw:
+                        if raw.lower().startswith("mydocument"):
+                            base = doc_dir or _win_documents_dir()
+                        else:
+                            base = Path(os.path.expandvars(raw))
+                        if base is not None:
+                            low_name = base.name.lower()
+                            if low_name in ("xwechat_files", "wechat files"):
+                                out.append(base)
+                            else:
+                                out.append(base / "xwechat_files")
+                                out.append(base / "WeChat Files")
+                                out.append(base)
+                except OSError:
+                    pass
+                try:
+                    inst, _ = winreg.QueryValueEx(key, "InstallPath")
+                    if inst:
+                        out.append(Path(str(inst)).parent / "xwechat_files")
+                except OSError:
+                    pass
+        except OSError:
+            continue
+        except Exception as e:
+            _slog.detailed("discover", f"注册表读取 {subkey} 失败: {type(e).__name__}: {e}")
+    return out
+
+
 def find_wechat_data_dirs():
     """跨平台自动扫描，返回 [(wxid, db_storage 路径)]。"""
     system = platform.system()
     roots = []
 
     if system == "Windows":
+        seen_roots: set[str] = set()
+
+        def _add_root(p: Path) -> None:
+            key = str(p).casefold()
+            if key not in seen_roots:
+                seen_roots.add(key)
+                roots.append(p)
+
+        # 1. 优先从注册表与系统 Documents 目录精准定位（避免扫描无关磁盘）
+        doc_dir = _win_documents_dir()
+        for reg_dir in _win_registry_wechat_dirs(doc_dir=doc_dir):
+            _add_root(reg_dir)
+        if doc_dir is not None:
+            _add_root(doc_dir / "xwechat_files")
+            _add_root(doc_dir / "WeChat Files")
+
         up = os.environ.get("USERPROFILE", "")
         if up:
-            roots.append(Path(up) / "Documents" / "xwechat_files")
-            roots.append(Path(up) / "xwechat_files")
-        # 搜索所有盘符与多用户目录
-        for letter in string.ascii_uppercase:
-            drive = Path(f"{letter}:\\")
-            if drive.is_dir():
-                roots.append(drive / "xwechat_files")
-                users_dir = drive / "Users"
+            up_p = Path(up)
+            _add_root(up_p / "Documents" / "xwechat_files")
+            _add_root(up_p / "Documents" / "WeChat Files")
+            _add_root(up_p / "xwechat_files")
+
+        # 2. 仅扫描本地固定硬盘（DRIVE_FIXED=3），严禁暴力枚举 A:\-Z:\ 防止网络盘/休眠盘卡死
+        for drive in _win_fixed_drives():
+            _add_root(drive / "xwechat_files")
+            _add_root(drive / "WeChat Files")
+            users_dir = drive / "Users"
+            try:
                 if users_dir.is_dir():
-                    try:
-                        for user_dir in users_dir.iterdir():
-                            try:
-                                if user_dir.is_dir():
-                                    roots.append(user_dir / "Documents" / "xwechat_files")
-                                    roots.append(user_dir / "xwechat_files")
-                            except OSError:
-                                continue
-                    except OSError as e:
-                        _slog.detailed("discover", f"枚举 {users_dir} 失败: {e}")
+                    for user_dir in users_dir.iterdir():
+                        try:
+                            if user_dir.is_dir():
+                                _add_root(user_dir / "Documents" / "xwechat_files")
+                                _add_root(user_dir / "Documents" / "WeChat Files")
+                                _add_root(user_dir / "xwechat_files")
+                        except OSError:
+                            continue
+            except OSError as e:
+                _slog.detailed("discover", f"枚举 {users_dir} 失败: {e}")
     elif system == "Darwin":
         home = Path.home()
         containers = home / "Library" / "Containers"
@@ -440,19 +604,18 @@ def validate_db_path(path_str: str) -> dict:
 
 
 def find_wechat_storage_in_registry() -> str:
-    """尝试从 Windows 注册表获取微信安装路径。"""
+    """尝试从 Windows 注册表获取微信存储路径。"""
     system = platform.system()
     if system == "Windows":
-        try:
-            import winreg
-            key = winreg.OpenKey(winreg.HKEY_CURRENT_USER,
-                                 r"Software\Tencent\WeChat")
-            install_path, _ = winreg.QueryValueEx(key, "InstallPath")
-            winreg.CloseKey(key)
-            if install_path:
-                return str(Path(install_path).parent / "xwechat_files")
-        except Exception as e:
-            _slog.detailed("discover", f"注册表读取失败: {type(e).__name__}: {e}")
+        cands = _win_registry_wechat_dirs()
+        for c in cands:
+            try:
+                if c.is_dir():
+                    return str(c)
+            except OSError:
+                continue
+        if cands:
+            return str(cands[0])
     return ""
 
 
