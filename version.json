@@ -1,7 +1,7 @@
 {
   "version": "5.13.0",
-  "date": "2026-12-10 00:13:30",
-  "notes": "v5.13.0: 八幕年度报告「相逢与告别」+ 消费账本实时监控 + 微信机器人 Agent Hub + 合并转发 Rec 目录视频/封面播放 + Windows 原生 WebView2 桌面壳、onedir 瘦身、免 UAC 一键安装包与全量稳定美观升级",
+  "date": "2026-12-10 00:44:39",
+  "notes": "- **原生 WebView2 桌面壳（`StoriesInWX.exe`）**：全新 C++17 轻量级原生桌面壳，支持单实例唤醒、PerMonitorV2 高 DPI 无损适配、窗口位置记忆防离屏、DWM 沉浸式标题栏随深浅色主题联动、Job Object 守护后端自动回收，彻底告别浏览器壳依赖。\n- **onedir 瘦身 + 免 UAC 一键安装包**：后端切换为 PyInstaller `onedir` 架构（`siwx-backend`），彻底消除每次启动反复向 `%TEMP%\\_MEI*` 解压的卡顿与杀软误报；同时提供 **Inno Setup 免 UAC 一键安装包（`setup.exe`）** 与 **绿色便携压缩包（`portable.zip`）**，支持覆盖升级与应用内 SHA-256 静默热更新。\n- **Windows 全量稳定与视觉优化**：升级 Waitress 多线程 WSGI 服务，系统修复路径编码、长路径、子进程无黑框、音频转写、原生通知、高 DPI 布局与跨平台排版细节。\n\n- **🎬 八幕年度报告新增「相逢与告别」**：沉浸式年度报告升级至八幕，深度梳理年度新友、重逢故人与渐行渐远的联系，完整支持 2x 高清图片集（ZIP）与离线 HTML 导出。\n- **💳 消费账本与微信支付实时监控**：全新独立「消费账本」一级页面，自动解析微信支付账单与收支明细，按月/分类/商户多维统计，并联动后台实时同步监控最新消费动态。\n- **🤖 微信机器人（Agent Hub）**：接入中心升级为「微信机器人 / Reader Skill / MCP 服务器」三模式工作台，支持扫码直连微信机器人，在手机微信里直接查询聊天记录、消费账单与生成群聊日报长图。\n- **🎞️ 合并转发（ChatRecord）视频与封面完整播放**：支持解析并解密合并转发消息 `Rec` 目录下的视频与封面图，聊天页与灯箱流畅播放。\n\n- **Windows 推荐安装**：下载 `StoriesInWX-v5.13.0-windows-x64-setup.exe` 双击免管理员权限一键安装（覆盖升级保留全部本地数据）。\n- **Windows 绿色便携**：下载 `StoriesInWX-v5.13.0-windows-x64-portable.zip` 解压后双击 `StoriesInWX.exe` 即可运行。\n- **macOS (Apple Silicon)**：下载 `stories-in-wx-v5.13.0-macos.dmg` 拖入「应用程序」即可。",
   "assets": {
     "windows": "https://github.com/245678000000/stories-in-wx/releases/download/v5.13.0/StoriesInWX-v5.13.0-windows-x64-setup.exe",
     "windows_setup": "https://github.com/245678000000/stories-in-wx/releases/download/v5.13.0/StoriesInWX-v5.13.0-windows-x64-setup.exe",
