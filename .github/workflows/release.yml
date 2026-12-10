@@ -158,6 +158,9 @@ jobs:
     needs: [test, version-guard]
     if: startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch'
     runs-on: windows-latest
+    env:
+      PYTHONUTF8: "1"
+      PYTHONIOENCODING: "utf-8"
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -167,6 +170,7 @@ jobs:
         shell: pwsh
         run: |
           $ErrorActionPreference = "Stop"
+          $OutputEncoding = [System.Text.UTF8Encoding]::new($false)
           $ver = python -c "from siwx import __version__; print(__version__.lstrip('v'))"
           if ([string]::IsNullOrWhiteSpace($ver)) {
             throw "无法从 siwx/__init__.py 解析版本号"
@@ -257,6 +261,7 @@ jobs:
             throw "发行目录合并失败：缺少 siwx-backend/siwx-backend.exe"
           }
 
+          $OutputEncoding = [System.Text.UTF8Encoding]::new($false)
           $env:SIWX_ZIP_OUT = "dist\StoriesInWX-v$($env:SIWX_VERSION)-windows-x64-portable.zip"
           @'
           import os, zipfile
